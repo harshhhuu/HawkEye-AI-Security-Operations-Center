@@ -1,15 +1,17 @@
 """
 HawkEye-AI — Anomaly Detection
 
-Uses scikit-learn's Isolation Forest to flag anomalous network log entries.
+Uses scikit-learn's Isolation Forest to flag anomalous network log entries
+across NSL-KDD, UNSW-NB15, and AWS VPC Flow Log telemetry.
 """
 
+from typing import List
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 
 
-# Numeric features used for anomaly detection
-DETECTION_FEATURES = [
+# Numeric features used for anomaly detection (supports NSL-KDD, UNSW-NB15, & Cloud Flow)
+NSL_KDD_FEATURES = [
     "duration",
     "bytes_sent", "bytes_recv",
     "packets", "src_port", "dst_port",
@@ -25,6 +27,43 @@ DETECTION_FEATURES = [
     "dst_host_serror_rate", "dst_host_srv_serror_rate",
     "dst_host_rerror_rate", "dst_host_srv_rerror_rate",
 ]
+
+UNSW_NB15_FEATURES = [
+    "duration", "spkts", "dpkts", "bytes_sent", "bytes_recv", "rate",
+    "sttl", "dttl", "sload", "dload", "sloss", "dloss", "sinpkt", "dinpkt",
+    "sjit", "djit", "swin", "stcpb", "dtcpb", "dwin", "tcprtt", "synack",
+    "ackdat", "smean", "dmean", "trans_depth", "response_body_len",
+    "ct_srv_src", "ct_state_ttl", "ct_dst_ltm", "ct_src_dport_ltm",
+    "ct_dst_sport_ltm", "ct_dst_src_ltm", "is_ftp_login", "ct_ftp_cmd",
+    "ct_flw_http_mthd", "ct_src_ltm", "ct_srv_dst", "is_sm_ips_ports",
+]
+
+# Combined canonical feature list (deduplicated preserving order)
+DETECTION_FEATURES: List[str] = list(dict.fromkeys(NSL_KDD_FEATURES + UNSW_NB15_FEATURES))
+
+EXCLUDED_COLUMNS = {
+    "id", "label", "binary_label", "attack_cat", "timestamp", "src", "dst",
+    "is_flagged", "anomaly_score", "severity", "explanation", "playbook",
+    "geo_country", "geo_city", "geo_lat", "geo_lon", "mitre_technique_id",
+}
+
+
+def get_detection_features(df: pd.DataFrame) -> List[str]:
+    """
+    Get the list of usable numeric detection features from the given DataFrame.
+    Prioritizes known DETECTION_FEATURES, with intelligent fallback to any
+    valid numeric columns excluding metadata and identifiers.
+    """
+    available = [f for f in DETECTION_FEATURES if f in df.columns]
+    if available:
+        return available
+
+    # Fallback to any numeric columns not in excluded set
+    numeric_cols = [
+        c for c in df.select_dtypes(include="number").columns
+        if c.lower() not in EXCLUDED_COLUMNS
+    ]
+    return numeric_cols
 
 
 def detect_anomalies(
@@ -49,7 +88,7 @@ def detect_anomalies(
     result = df.copy()
 
     # Select only features that exist in this DataFrame
-    available_features = [f for f in DETECTION_FEATURES if f in result.columns]
+    available_features = get_detection_features(result)
 
     if not available_features:
         raise ValueError(
@@ -57,7 +96,7 @@ def detect_anomalies(
             f"Expected at least some of: {DETECTION_FEATURES[:5]}"
         )
 
-    X = result[available_features].values
+    X = result[available_features].fillna(0).values
 
     # Fit Isolation Forest
     iso_forest = IsolationForest(

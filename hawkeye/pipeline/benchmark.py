@@ -1,14 +1,14 @@
 """
 HawkEye-AI — Machine Learning Evaluation & Benchmarking Module
 
-Compares Unsupervised Isolation Forest vs. Supervised Random Forest
-against ground-truth labels (UNSW-NB15 / NSL-KDD):
+Compares Unsupervised Isolation Forest vs. Supervised Random Forest,
+XGBoost, Logistic Regression, and Neural Networks against ground-truth:
   - Confusion Matrix (TP, FP, TN, FN)
   - Precision, Recall, F1-Score, Accuracy, Specificity
-  - False Positive Rate (FPR) & ROC-AUC
+  - False Positive Rate (FPR), ROC-AUC, and Multi-Class Attack Taxonomy
 """
 
-from typing import Dict, Any, Tuple
+from typing import Dict, Any, Tuple, List, Optional
 import numpy as np
 import pandas as pd
 from sklearn.metrics import (
@@ -22,7 +22,7 @@ from sklearn.metrics import (
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
 
-from pipeline.detect import DETECTION_FEATURES
+from pipeline.detect import DETECTION_FEATURES, get_detection_features
 
 
 def evaluate_isolation_forest(
@@ -106,7 +106,7 @@ def train_and_evaluate_supervised_rf(
     if "label" not in df.columns:
         return {"error": "DataFrame missing 'label' column."}
 
-    available_features = [f for f in DETECTION_FEATURES if f in df.columns]
+    available_features = get_detection_features(df)
     if not available_features:
         return {"error": "No detection features available."}
 
@@ -127,6 +127,7 @@ def train_and_evaluate_supervised_rf(
         max_depth=12,
         random_state=random_state,
         n_jobs=-1,
+        class_weight="balanced",
     )
     rf.fit(X_train, y_train)
 
@@ -153,7 +154,7 @@ def train_and_evaluate_supervised_rf(
         zip(available_features, rf.feature_importances_),
         key=lambda x: x[1],
         reverse=True,
-    )[:5]
+    )[:10]
 
     return {
         "model_name": "Random Forest (Supervised Baseline)",
@@ -172,4 +173,17 @@ def train_and_evaluate_supervised_rf(
         "roc_auc": round(float(auc), 4),
         "top_features": [(feat, round(float(imp), 4)) for feat, imp in importances],
         "confusion_matrix": [[int(tn), int(fp)], [int(fn), int(tp)]],
+    }
+
+
+def run_full_ml_benchmark(df: pd.DataFrame, test_size: float = 0.25) -> Dict[str, Any]:
+    """
+    Run the full suite of ML benchmarks using the HawkEye ML Engine.
+    """
+    from pipeline.ml_engine import train_benchmark_arena, train_multiclass_attack_classifier
+    arena = train_benchmark_arena(df, test_size=test_size)
+    mc = train_multiclass_attack_classifier(df, test_size=test_size)
+    return {
+        "models": arena["benchmark_metrics"],
+        "multiclass": mc if "error" not in mc else None,
     }

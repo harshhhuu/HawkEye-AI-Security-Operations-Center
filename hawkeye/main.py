@@ -31,6 +31,7 @@ from pipeline.threat_intel import map_mitre_and_cia
 from pipeline.geoip import enrich_alert_geo
 from pipeline.playbooks import generate_playbook
 from pipeline.benchmark import evaluate_isolation_forest, train_and_evaluate_supervised_rf
+from pipeline.ml_engine import train_benchmark_arena, train_multiclass_attack_classifier
 
 
 def run_pipeline(
@@ -153,13 +154,29 @@ def run_pipeline(
     # Step 2: Compute AI / ML Benchmarks if ground truth labels exist
     benchmarks = {}
     if "label" in detected_df.columns:
-        print("[*] Calculating ML model evaluation benchmarks...")
-        iso_metrics = evaluate_isolation_forest(detected_df)
-        rf_metrics = train_and_evaluate_supervised_rf(detected_df)
-        benchmarks = {
-            "isolation_forest": iso_metrics,
-            "random_forest": rf_metrics,
-        }
+        print("[*] Calculating ML model evaluation benchmarks across Multi-Model Arena...")
+        try:
+            arena_res = train_benchmark_arena(detected_df)
+            benchmarks = arena_res["benchmark_metrics"]
+
+            mc_res = train_multiclass_attack_classifier(detected_df)
+            if "error" not in mc_res:
+                benchmarks["multiclass"] = {
+                    "accuracy": mc_res["accuracy"],
+                    "macro_f1": mc_res["macro_f1"],
+                    "weighted_f1": mc_res["weighted_f1"],
+                    "class_names": mc_res["class_names"],
+                    "per_class_metrics": mc_res["per_class_metrics"],
+                    "confusion_matrix": mc_res["confusion_matrix"],
+                }
+        except Exception as e:
+            print(f"       Warning: Multi-model arena evaluation failed ({e}), falling back...")
+            iso_metrics = evaluate_isolation_forest(detected_df)
+            rf_metrics = train_and_evaluate_supervised_rf(detected_df)
+            benchmarks = {
+                "isolation_forest": iso_metrics,
+                "random_forest": rf_metrics,
+            }
 
     output = {
         "metadata": {

@@ -18,8 +18,9 @@ Cloud / Network Log Sources (AWS VPC Flow, CloudTrail, UNSW-NB15, NSL-KDD)
 └──────────────────────────────┬──────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────┐
-│  Unsupervised Anomaly Detection (Isolation Forest)      │──── 93.3% Precision
-│  + Supervised Baseline Benchmark (Random Forest)        │     Feature Importances
+│  Multi-Model ML Research Arena & Anomaly Detection      │──── RF (95.0%), XGBoost (95.1%)
+│  (Isolation Forest, Random Forest, XGBoost, LR, MLP)   │     10-Class Attack Taxonomy
+│  + Explainable AI (XAI) & 2D PCA Latent Projection      │     Local Feature Attributions
 └──────────────────────────────┬──────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────┐

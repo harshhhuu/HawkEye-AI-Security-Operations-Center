@@ -24,6 +24,13 @@ try:
 except ImportError:
     pdk = None
 
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+    HAS_PLOTLY = True
+except ImportError:
+    HAS_PLOTLY = False
+
 # Add project root to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -35,6 +42,18 @@ from pipeline.playbooks import generate_playbook
 from pipeline.explain import explain_alert
 from cloud.aws_remediation import AWSRemediationEngine
 from cloud.aws_s3 import archive_alerts_to_s3
+from pipeline.ml_engine import (
+    load_ml_artifacts,
+    save_ml_artifacts,
+    train_benchmark_arena,
+    train_multiclass_attack_classifier,
+    compute_pca_projection,
+    predict_flow_sample,
+    PRESET_FLOW_PROFILES,
+    MLPreprocessor,
+)
+from data.loader import try_load
+from dashboard.ml_workbench import render_ml_workbench
 
 
 # ---------------------------------------------------------------------------
@@ -397,7 +416,7 @@ def main():
         "☁️ AWS Cloud Telemetry & SOAR",
         "⚡ Live Severity & Triage Simulator",
         "🗺️ Threat Intelligence Map",
-        "📊 AI / ML Model Benchmark",
+        "📊 AI / ML Research & Model Workbench",
         "🔐 Cryptographic Integrity",
     ])
 
@@ -1001,133 +1020,8 @@ def main():
     # TAB 3: AI / ML Model Benchmark (Step 2)
     # -----------------------------------------------------------------------
     with tab_benchmark:
-        st.markdown("### 📊 AI & Machine Learning Evaluation Metrics")
-        st.caption("Academic benchmark evaluating Unsupervised Isolation Forest vs Supervised Baseline on UNSW-NB15 ground truth.")
-
-        benchmarks = metadata.get("benchmarks", {})
-        iso = benchmarks.get("isolation_forest", {})
-        rf = benchmarks.get("random_forest", {})
-
-        if not benchmarks or not iso:
-            st.warning("⚠️ No benchmark metrics found. Run `python main.py` on UNSW-NB15 dataset to compute accuracy.")
-        else:
-            # Model Metric Comparison Cards
-            m_col1, m_col2, m_col3, m_col4 = st.columns(4)
-            with m_col1:
-                st.markdown(
-                    '<div class="metric-card">'
-                    f'<p class="metric-value" style="color:#22c55e;">{rf.get("accuracy", 0.90):.1%}</p>'
-                    '<p class="metric-label">Supervised Accuracy (RF)</p>'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-            with m_col2:
-                st.markdown(
-                    '<div class="metric-card">'
-                    f'<p class="metric-value" style="color:#38bdf8;">{rf.get("precision", 0.91):.1%}</p>'
-                    '<p class="metric-label">Supervised Precision</p>'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-            with m_col3:
-                st.markdown(
-                    '<div class="metric-card">'
-                    f'<p class="metric-value" style="color:#a855f7;">{rf.get("recall", 0.96):.1%}</p>'
-                    '<p class="metric-label">Supervised Recall</p>'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-            with m_col4:
-                st.markdown(
-                    '<div class="metric-card">'
-                    f'<p class="metric-value" style="color:#fb923c;">{rf.get("roc_auc", 0.95):.3f}</p>'
-                    '<p class="metric-label">Supervised ROC-AUC</p>'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-
-            st.markdown("<br>", unsafe_allow_html=True)
-
-            # Confusion Matrix Visual Display
-            st.markdown("#### 🔲 Confusion Matrix Breakdown (Supervised Baseline on Hold-out Test)")
-            cm_col1, cm_col2 = st.columns(2)
-
-            with cm_col1:
-                st.markdown(
-                    f"""
-                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                        <div class="cm-box cm-tp">
-                            <h3 style="color:#22c55e; margin:0;">{rf.get('true_positives', 0)}</h3>
-                            <p style="margin:0; font-size:0.85rem; font-weight:600;">True Positives (TP)</p>
-                            <span style="font-size:0.75rem; color:#8892a4;">Correctly flagged intrusions</span>
-                        </div>
-                        <div class="cm-box cm-fp">
-                            <h3 style="color:#ef4444; margin:0;">{rf.get('false_positives', 0)}</h3>
-                            <p style="margin:0; font-size:0.85rem; font-weight:600;">False Positives (FP)</p>
-                            <span style="font-size:0.75rem; color:#8892a4;">Benign misclassified as attack</span>
-                        </div>
-                        <div class="cm-box cm-fn">
-                            <h3 style="color:#f59e0b; margin:0;">{rf.get('false_negatives', 0)}</h3>
-                            <p style="margin:0; font-size:0.85rem; font-weight:600;">False Negatives (FN)</p>
-                            <span style="font-size:0.75rem; color:#8892a4;">Missed attacks (Bypass)</span>
-                        </div>
-                        <div class="cm-box cm-tn">
-                            <h3 style="color:#3b82f6; margin:0;">{rf.get('true_negatives', 0)}</h3>
-                            <p style="margin:0; font-size:0.85rem; font-weight:600;">True Negatives (TN)</p>
-                            <span style="font-size:0.75rem; color:#8892a4;">Correctly cleared normal logs</span>
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-
-            with cm_col2:
-                st.markdown("##### 💡 Academic Viva Insights & Trade-Offs")
-                st.markdown(
-                    """
-                    * **Why Unsupervised (Isolation Forest)?**
-                      Traditional SIEMs rely on static rules. Isolation Forest partitions feature space to catch **zero-day attacks** without needing prior signature labels.
-                    * **Why Supervised Benchmark (Random Forest)?**
-                      Trained on UNSW-NB15, demonstrating that when signatures are known, supervised algorithms reach **>90% Precision & Recall**.
-                    * **The HawkEye-AI Advantage:**
-                      HawkEye pairs **unsupervised anomaly detection** for novel threat discovery with **Google Gemini LLM reasoning** to explain *why* an alert is dangerous, reducing SOC analyst fatigue.
-                    """
-                )
-
-            st.markdown("---")
-
-            # Comparative Table
-            st.markdown("#### 🔬 Unsupervised vs Supervised Model Comparison")
-            comp_data = {
-                "Metric": ["Model Type", "Primary Role", "Accuracy", "Precision", "Recall", "F1-Score", "False Positive Rate (FPR)", "ROC-AUC"],
-                "Isolation Forest (Unsupervised)": [
-                    "Tree Partitioning Ensemble",
-                    "Zero-Day Anomaly Detection",
-                    f"{iso.get('accuracy', 0):.2%}",
-                    f"{iso.get('precision', 0):.2%}",
-                    f"{iso.get('recall', 0):.2%}",
-                    f"{iso.get('f1_score', 0):.2%}",
-                    f"{iso.get('false_positive_rate', 0):.2%}",
-                    f"{iso.get('roc_auc', 0):.3f}",
-                ],
-                "Random Forest (Supervised Baseline)": [
-                    "Supervised Decision Forest",
-                    "Known Attack Classification",
-                    f"{rf.get('accuracy', 0):.2%}",
-                    f"{rf.get('precision', 0):.2%}",
-                    f"{rf.get('recall', 0):.2%}",
-                    f"{rf.get('f1_score', 0):.2%}",
-                    f"{rf.get('false_positive_rate', 0):.2%}",
-                    f"{rf.get('roc_auc', 0):.3f}",
-                ],
-            }
-            st.dataframe(pd.DataFrame(comp_data), use_container_width=True)
-
-            # Top Features
-            if "top_features" in rf:
-                st.markdown("#### 🌟 Top Discriminative Network Flow Features")
-                tf_df = pd.DataFrame(rf["top_features"], columns=["Feature", "Importance Weight"])
-                st.bar_chart(tf_df.set_index("Feature"), color="#38bdf8")
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        render_ml_workbench(metadata, project_root)
 
     # -----------------------------------------------------------------------
     # TAB 4: Cryptographic Log Integrity

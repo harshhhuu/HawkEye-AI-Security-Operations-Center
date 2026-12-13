@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { api, useAction } from "./client";
+import { demo, pageUrl, api, useAction } from "./client";
 import type { Batch, Row } from "./main";
 import { ScanLine } from "lucide-react";
 
@@ -45,7 +45,7 @@ export function Intake({ data, admin }: { data?: Batch; admin: boolean }) {
   const action = useAction<void>(),
     models = useAction<{ runs: string[] }>();
   const navigate = (id: string) =>
-    location.assign("/incidents" + (id ? "?batch=" + id : ""));
+    location.assign(pageUrl("/incidents", id ? "?batch=" + id : ""));
   const current = data?.batches.find((b) => b.id === data.batch);
   const report = data?.evaluation;
   const decisions = Object.values(data?.history || {}).map(
@@ -59,10 +59,11 @@ export function Intake({ data, admin }: { data?: Batch; admin: boolean }) {
           value={current?.id || ""}
           onChange={(e) => navigate(e.target.value)}
         >
-          <option value="">Pipeline export</option>
+          {!demo && <option value="">Pipeline export</option>}
           {data?.batches.map((b) => (
             <option key={b.id} value={b.id}>
-              {b.name} · {b.id.slice(0, 7)}
+              {b.name}
+              {!demo && " · " + b.id.slice(0, 7)}
             </option>
           ))}
         </select>
@@ -70,7 +71,7 @@ export function Intake({ data, admin }: { data?: Batch; admin: boolean }) {
           {report?.policy || "Pipeline alerts"}{" "}
           {data?.run && "· " + data.run.slice(0, 8)}
         </span>
-        {admin && (
+        {!demo && admin && (
           <button
             className="primary"
             aria-expanded={show}
@@ -82,6 +83,16 @@ export function Intake({ data, admin }: { data?: Batch; admin: boolean }) {
             <ScanLine />
             {show ? "Cancel" : "Analyze logs"}
           </button>
+        )}
+        {demo && (
+          <a
+            style={{ marginLeft: "auto", color: "var(--green)" }}
+            href="https://github.com/harshhhuu/HawkEye-AI-Security-Operations-Center#quick-start"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Run full app ↗
+          </a>
         )}
       </div>
       {show && admin && (
@@ -345,7 +356,11 @@ export function Investigation({
           </select>
           <textarea
             aria-label="Review note"
-            placeholder="Record evidence or next steps…"
+            placeholder={
+              demo
+                ? "Sample notes only · saved in this tab"
+                : "Record evidence or next steps…"
+            }
             value={note}
             maxLength={1500}
             disabled={action.busy}

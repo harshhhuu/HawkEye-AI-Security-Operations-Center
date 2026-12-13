@@ -78,6 +78,20 @@ The detection and review workflow runs locally without a key. To enable explanat
 
 The [explanation module](pipeline/explain.py) sends protocol, service, connection flag, byte counts, anomaly score and severity to Gemini when a new explanation is requested. It caches responses in `alerts_cache.json` and displays a fallback if the service is unavailable. Keep credentials, logs and cached results private.
 
+## GitHub Pages demo
+
+[Open the sample console](https://harshhhuu.github.io/HawkEye-AI-Security-Operations-Center/). GitHub Pages serves the root of the `gh-pages` branch. The static build uses hash routes and per-tab session storage. No Python service or credentials are needed at runtime.
+
+To reproduce the public files in a clean development environment, run these commands after installing dependencies. Build the frontend first because Vite clears its output directory.
+
+```sh
+npm --prefix dashboard/web run build -- --mode pages --base /HawkEye-AI-Security-Operations-Center/ --outDir dist-pages
+python -m dashboard.export_demo dashboard/web/dist-pages/demo
+python -c "from pathlib import Path; Path('dashboard/web/dist-pages/.nojekyll').touch()"
+```
+
+Publish only `index.html`, `.nojekyll`, `assets/` and `demo/` from `dashboard/web/dist-pages/` to the deployment branch. Review the generated JSON before publishing. The [exporter](dashboard/export_demo.py) uses the bundled samples, baseline models and an empty temporary ledger. Changes on `main` require a new build and a separate push to `gh-pages`.
+
 ## Verification
 
 ```sh

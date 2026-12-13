@@ -4,9 +4,11 @@
 
 HawkEye turns a batch of network flows into a prioritized incident queue. Analysts can inspect why a flow was flagged, find related activity, record a decision and simulate a response. The ML workbench shows how each model performs and where it makes mistakes.
 
-[Quick start](#quick-start) · [Investigation walkthrough](#investigation-walkthrough) · [ML workbench](#ml-workbench) · [Developer guide](hawkeye/README.md)
+[**Open the interactive demo**](https://harshhhuu.github.io/HawkEye-AI-Security-Operations-Center/) · [Quick start](#quick-start) · [Investigation walkthrough](#investigation-walkthrough) · [ML workbench](#ml-workbench) · [Developer guide](hawkeye/README.md)
 
 ![Operations overview showing detection results, severity distribution, incident activity and the review queue](docs/hawkeye-overview.png)
+
+The public demo uses precomputed results for two sample datasets. Switch batches, review incidents and explore the ML charts. Notes stay in the current browser tab. Use the local app below for CSV imports, custom model inference, retraining and optional Gemini explanations.
 
 ## Quick start
 

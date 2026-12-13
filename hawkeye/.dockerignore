@@ -10,3 +10,4 @@ k8s/
 *.exe
 dashboard/web/node_modules/
 dashboard/web/dist/
+dashboard/web/dist-pages/

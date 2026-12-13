@@ -6,6 +6,8 @@ import {
   type Ledger,
 } from "./Review";
 const batchSearch = location.search;
+const readRoute = () =>
+  demo ? location.hash.slice(1) || "/" : location.pathname;
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -33,7 +35,7 @@ import world from "world-atlas/countries-110m.json";
 import "@fontsource-variable/inter";
 import "@fontsource/ibm-plex-mono/400.css";
 import "./style.css";
-import { api, download, useAction } from "./client";
+import { demo, pageUrl, api, download, useAction } from "./client";
 const Workbench = React.lazy(() => import("./Workbench"));
 
 export type Row = Signals & {
@@ -356,28 +358,35 @@ function Detail({
       </p>
       <Evidence row={row} admin={admin} />
       <Investigation {...{ row, id, data, admin, save, open }} />
-      <h2>Analyst explanation</h2>
-      {text && !text.includes("[LLM unavailable]") ? (
-        <p>{text}</p>
-      ) : (
+      {!demo && (
         <>
-          <p>
-            {ai.result ||
-              "Generate an explanation by sending protocol, service, flag, byte counts, anomaly score and severity to Gemini."}
-          </p>
-          <button
-            disabled={ai.busy}
-            onClick={() =>
-              ai.run(() =>
-                api("incidents/" + data.batch + "/" + id + "/explain", "POST"),
-              )
-            }
-          >
-            {ai.busy ? "Analyzing…" : "Generate explanation"}
-          </button>
+          <h2>Analyst explanation</h2>
+          {text && !text.includes("[LLM unavailable]") ? (
+            <p>{text}</p>
+          ) : (
+            <>
+              <p>
+                {ai.result ||
+                  "Generate an explanation by sending protocol, service, flag, byte counts, anomaly score and severity to Gemini."}
+              </p>
+              <button
+                disabled={ai.busy}
+                onClick={() =>
+                  ai.run(() =>
+                    api(
+                      "incidents/" + data.batch + "/" + id + "/explain",
+                      "POST",
+                    ),
+                  )
+                }
+              >
+                {ai.busy ? "Analyzing…" : "Generate explanation"}
+              </button>
+            </>
+          )}
+          <p role="alert">{ai.error}</p>
         </>
       )}
-      <p role="alert">{ai.error}</p>
     </dialog>
   );
 }
@@ -463,9 +472,11 @@ function Simulator({ admin }: { admin: boolean }) {
         <label>
           <input type="checkbox" name="root_shell" /> Root escalation attempted
         </label>
-        <label>
-          <input type="checkbox" name="ai" /> Include Gemini explanation
-        </label>
+        {!demo && (
+          <label>
+            <input type="checkbox" name="ai" /> Include Gemini explanation
+          </label>
+        )}
         <button className="primary" disabled={a.busy}>
           {a.busy ? "Assessing…" : "Compute severity"}
         </button>
@@ -529,7 +540,11 @@ function CloudPanel({ data, admin }: { data: Batch; admin: boolean }) {
         }}
       >
         <h2>AWS simulation</h2>
-        <p>Preview containment or archive the batch in a dry run.</p>
+        <p>
+          {demo
+            ? "Use sample values only. All actions stay in this tab."
+            : "Preview containment or archive the batch in a dry run."}
+        </p>
         <label>
           Action
           <select
@@ -802,7 +817,7 @@ function ThreatMap({ rows, open }: { rows: Row[]; open: (i: number) => void }) {
   );
 }
 function App() {
-  const [route, setRoute] = useState(location.pathname),
+  const [route, setRoute] = useState(readRoute),
     [role, setRole] = useState(sessionStorage.role || "admin"),
     [menu, toggle] = useState(false);
   const [data, setData] = useState<Batch>(),
@@ -821,7 +836,7 @@ function App() {
     });
   useEffect(() => {
     refresh();
-    window.onpopstate = () => setRoute(location.pathname);
+    window.onpopstate = () => setRoute(readRoute());
   }, []);
   useEffect(() => {
     setPage(0);
@@ -838,14 +853,18 @@ function App() {
     links.find(([url]) => url === route) ||
     (route.startsWith("/incidents/") ? links[1] : links[0]);
   function go(url: string) {
-    history.pushState({}, "", url + batchSearch);
+    history.pushState({}, "", pageUrl(url, batchSearch));
     setRoute(url);
     toggle(false);
     if (!url.startsWith("/incidents/")) window.scrollTo(0, 0);
   }
   function open(i: number) {
-    history.pushState({ from: route }, "", "/incidents/" + i + batchSearch);
-    setRoute(location.pathname);
+    history.pushState(
+      { from: route },
+      "",
+      pageUrl("/incidents/" + i, batchSearch),
+    );
+    setRoute(readRoute());
   }
   function close() {
     if (history.state?.from) history.back();
@@ -938,7 +957,7 @@ function App() {
                 </small>
               )}
               <a
-                href={url + batchSearch}
+                href={pageUrl(url, batchSearch)}
                 className={
                   (overview ? url === "/" : current[0] === url)
                     ? "selected"
@@ -1005,7 +1024,9 @@ function App() {
               <h1>{overview ? "Operations overview" : current[1]}</h1>
               {data && route !== "/workbench" && (
                 <div className="sub">
-                  Incident batch · {formatDate(data.generated)}
+                  {demo
+                    ? "Interactive demo · Reviews stay in this tab"
+                    : "Incident batch · " + formatDate(data.generated)}
                 </div>
               )}
             </div>
@@ -1023,7 +1044,9 @@ function App() {
           {load.error && (
             <p role="alert">
               {load.error}{" "}
-              {batchSearch && <a href="/">Return to pipeline export</a>}{" "}
+              {batchSearch && (
+                <a href={pageUrl("/", "")}>Return to pipeline export</a>
+              )}{" "}
               <button onClick={refresh}>Retry</button>
             </p>
           )}
@@ -1216,7 +1239,7 @@ function App() {
                 </section>
               )}
               {route === "/map" &&
-                (data.source === "export" ? (
+                (demo || data.source === "export" ? (
                   <>
                     <p>Locations and reputation are simulated.</p>
                     <ThreatMap rows={rows} open={open} />

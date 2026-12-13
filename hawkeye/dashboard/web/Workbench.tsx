@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as charts from "echarts/core";
 import {
   LineChart,
@@ -18,7 +18,7 @@ import {
   AriaComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { api, useAction } from "./client";
+import { demo, api, useAction } from "./client";
 import { ArrowDownToLine } from "lucide-react";
 
 charts.use([
@@ -609,14 +609,16 @@ function Sandbox({
         onSubmit={(e) => {
           e.preventDefault();
           const flow = Object.fromEntries(new FormData(e.currentTarget));
-          a.run(() => api("predict?run=" + run, "POST", flow));
+          a.run(() =>
+            api("predict?run=" + run, "POST", demo ? { profile } : flow),
+          );
         }}
         onChange={() => a.clear()}
       >
         <div className="line">
           <h2>Flow sandbox</h2>
           <button disabled={a.busy} className="primary">
-            {a.busy ? "Running…" : "Run inference"}
+            {a.busy ? "Running…" : demo ? "View prediction" : "Run inference"}
           </button>
         </div>
         <label>
@@ -627,6 +629,12 @@ function Sandbox({
             ))}
           </select>
         </label>
+        {demo && (
+          <p>
+            Precomputed predictions for the selected sample. Use the local app
+            to edit features and retrain models.
+          </p>
+        )}
         <div key={profile} className="fields">
           {Object.entries(profiles[profile]).map(([k, v]) => (
             <label key={k}>
@@ -634,6 +642,7 @@ function Sandbox({
               <input
                 type="number"
                 name={k}
+                readOnly={demo}
                 defaultValue={v}
                 required
                 min="0"
@@ -793,7 +802,7 @@ export default function Workbench({ admin }: { admin: boolean }) {
           "Attack families",
           "PCA & features",
           "Flow sandbox",
-          "Retraining",
+          ...(demo ? [] : ["Retraining"]),
         ].map((name, i) => (
           <button key={name} aria-pressed={i === tab} onClick={() => set(i)}>
             {name}

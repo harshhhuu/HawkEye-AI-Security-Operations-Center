@@ -1,5 +1,10 @@
 import { useState } from "react";
+export const demo = import.meta.env.MODE === "pages";
+export function pageUrl(path: string, search: string) {
+  return demo ? import.meta.env.BASE_URL + search + "#" + path : path + search;
+}
 export async function api(path: string, method = "GET", body?: unknown) {
+  if (demo) return (await import("./demo")).demoApi(path, body);
   const res = await fetch("/api/" + path, {
     method,
     headers: {

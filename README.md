@@ -1,194 +1,96 @@
-# 🦅 HawkEye-AI
+# HawkEye-AI
 
-**Autonomous AI-Assisted Log Triage, Cloud Telemetry & Intrusion Alert System for Multi-Cloud SOC Operations**
+**A local security operations console for investigating network traffic and comparing detection models.**
 
-HawkEye-AI is an end-to-end cloud security pipeline that ingests enterprise network & cloud logs (AWS VPC Flow Logs, CloudTrail, UNSW-NB15), detects anomalies using Isolation Forest, scores risk severity, maps threats to the **MITRE ATT&CK Matrix for Cloud**, and executes **automated Cloud SOAR remediations** via AWS Boto3.
+HawkEye turns a batch of network flows into a prioritized incident queue. Analysts can inspect why a flow was flagged, find related activity, record a decision and simulate a response. The ML workbench shows how each model performs and where it makes mistakes.
 
----
+[Quick start](#quick-start) · [Investigation walkthrough](#investigation-walkthrough) · [ML workbench](#ml-workbench) · [Developer guide](hawkeye/README.md)
+
+![Operations overview showing detection results, severity distribution, incident activity and the review queue](docs/hawkeye-overview.png)
+
+## Quick start
+
+With Docker running, start from the repository root. The image includes the frontend, API, sample data and saved models. No cloud credentials are needed for the walkthrough.
+
+```sh
+cd hawkeye
+docker build -t hawkeye:local .
+docker run -d --name hawkeye-local -p 127.0.0.1:8501:8501 -v hawkeye-reviews:/app/.review hawkeye:local
+```
+
+Open [HawkEye on localhost](http://127.0.0.1:8501). The named volume keeps saved batches, reviews and training runs across container replacements.
+
+```sh
+docker stop hawkeye-local
+docker start hawkeye-local
+```
+
+For a Python and Node.js setup, see the [developer guide](hawkeye/README.md#run-without-docker).
+
+## Investigation walkthrough
+
+1. On **Overview**, choose **Analyze logs**, keep the 500-flow UNSW-NB15 sample and select **Run detection**.
+2. Compare flagged flows, false positives and missed attacks. Open an incident to see the model votes, predicted attack family and unusual features.
+3. Set the decision to **Investigating**, add a note and select **Save review**. Refresh the page and reopen the incident to see the history.
+4. Mark a case **False positive** or **Resolved**. Find it under **Dismissed** and use **Restore incident** to reopen it.
+5. Try the AWS sample to inspect a smaller feature set, or [import a flow CSV](hawkeye/README.md#import-a-flow-csv) and verify its SHA-256 digest under **Batch integrity**.
+
+## How detection works
+
+| Input | Detection method | What to review |
+| --- | --- | --- |
+| Complete 39-feature UNSW flows with bundled models | At least two of Random Forest, XGBoost and Isolation Forest must flag a flow | Classifier scores, outlier vote, feature deviations and predicted attack family |
+| AWS sample or flows with fewer features | Isolation Forest fitted to the batch with a 15% outlier target | Unusual activity relative to other flows in the same batch |
+
+Reference labels are used to evaluate decisions after scoring. Analyst notes and dispositions stay in the review history and do not automatically retrain the models.
+
+### What changed on the 500-flow sample?
+
+| Detector | Flagged | True positives | False positives | Missed attacks |
+| --- | ---: | ---: | ---: | ---: |
+| Batch Isolation Forest | 75 | 44 | 31 | 297 |
+| Majority vote | 344 | 338 | 6 | 3 |
+
+Voting caught more labelled attacks and reduced false positives, but the queue grew from 75 to 344 cases. The sample contains 341 attack records and may overlap training data. These figures describe this demo batch only.
+
+## ML workbench
+
+![ML workbench showing ROC curves for five models, a Random Forest confusion matrix and benchmark metrics](docs/hawkeye-workbench.png)
+
+Explore ROC and precision–recall curves, confusion matrices, ten-class attack classification and PCA projections. Use **Flow sandbox** to change a flow and inspect predictions. **Retraining** saves a separate run for comparison.
+
+The [bundled benchmark](hawkeye/models/benchmark_summary.json) uses 6,000 UNSW-NB15 flows with 1,500 held out. These individual model results are separate from the walkthrough above.
+
+| Model | Accuracy | Precision | Recall | F1 |
+| --- | ---: | ---: | ---: | ---: |
+| Random Forest | 95.00% | 95.83% | 96.87% | 96.35% |
+| XGBoost | 95.13% | 95.14% | 97.85% | 96.48% |
+| Logistic Regression | 92.20% | 91.24% | 97.94% | 94.47% |
+| Multi-Layer Perceptron | 92.80% | 91.69% | 98.33% | 94.90% |
+| Isolation Forest | 33.73% | 55.65% | 13.03% | 21.11% |
 
 ## Architecture
 
-```
-Cloud / Network Log Sources (AWS VPC Flow, CloudTrail, UNSW-NB15, NSL-KDD)
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  Log Ingestion & Cryptographic Integrity Hashing        │──── SHA-256 batch hash
-│  (Canonical sorting & Tamper detection)                 │     (Zero-trust verification)
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  Unsupervised Anomaly Detection (Isolation Forest)      │──── 93.3% Precision
-│  + Supervised Baseline Benchmark (Random Forest)        │     Feature Importances
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  Cloud Risk Scoring Engine                              │──── Likelihood × Impact
-│  (Severity 1 to 5 + Cloud Context Heuristics)           │     (1: Low → 5: Critical)
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  MITRE ATT&CK & CIA Triad Impact Classification         │──── MITRE Cloud Matrix (T1530,
-│  (Confidentiality, Integrity, Availability mapping)     │     T1496, T1078.004, T1562.007)
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  AI Incident Explanation (Google Gemini 3.6 Flash)     │──── Cached plain-English
-│  + Automated Cloud SOAR Remediation (AWS Boto3 SDK)     │     Incident Playbooks
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  Cloud-Native SOC Analyst Dashboard (Streamlit)         │──── Role-gated (admin/viewer)
-│  (Containerized with Docker & Scaled via Kubernetes HPA)│     CIS AWS Benchmark Checker
-└─────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A[Sample or CSV] --> B[Validate and hash]
+    B --> C[Detect and score]
+    C --> D[FastAPI]
+    E[Pipeline export] --> D
+    D <--> F[React analyst console]
+    D <--> G[(SQLite review history)]
+    H[Saved models] --> C
+    H --> I[ML workbench]
+    I --> F
 ```
 
----
+The [React and TypeScript frontend](hawkeye/dashboard/web/) uses Vite and Apache ECharts. The [FastAPI service](hawkeye/dashboard/api.py) connects the [Python detection pipeline](hawkeye/pipeline/triage.py) to the [review ledger](hawkeye/dashboard/review.py).
 
-## Quick Start
+## Scope and privacy
 
-### 1. Install dependencies
-
-```bash
-cd hawkeye
-pip install -r requirements.txt
-```
-
-### 2. (Optional) Set up LLM API key
-
-Get a free API key from [Google AI Studio](https://aistudio.google.com/) and set it:
-
-```bash
-# Windows PowerShell
-$env:GEMINI_API_KEY = "your-api-key-here"
-
-# Linux / macOS
-export GEMINI_API_KEY="your-api-key-here"
-```
-
-> If no API key is set, the pipeline runs normally and explanations show a fallback message.
-
-### 3. Run with AWS Cloud Telemetry
-
-HawkEye natively supports AWS VPC Flow Logs and CloudTrail events:
-
-```bash
-# Run pipeline with AWS Cloud Telemetry
-python main.py --data-fmt aws-cloud --max-explain 10
-
-# Run pipeline with UNSW-NB15 / NSL-KDD dataset
-python main.py --data-fmt unsw-nb15 --sample-size 2000
-```
-
-### 4. Launch the SOC Dashboard
-
-```bash
-streamlit run dashboard/app.py
-```
-
----
-
-## Cloud Computing & AWS Highlights
-
-### 1. ☁️ AWS Cloud Telemetry & Flow Ingestion
-- **AWS VPC Flow Logs (v2)**: Native parsing of VPC network flow records across multiple AWS regions (`us-east-1`, `ap-south-1`, `eu-west-1`, `us-west-2`).
-- **Cloud Attack Vectors**:
-  - `T1530`: S3 Bucket Data Exfiltration
-  - `T1496`: EC2 Cloud Cryptomining (Resource Hijacking)
-  - `T1046`: Cloud VPC Ingress Port Scanning & Security Group Probing
-  - `T1562.007`: Permissive Ingress 0.0.0.0/0 Tampering
-  - `T1078.004`: Cloud IAM Privilege Escalation & Access Key Abuse
-
-### 2. ⚡ Automated Cloud SOAR with AWS Boto3
-- **EC2 Instance Isolation**: Automatically detaches active security groups and attaches a zero-trust quarantine security group (`sg-hawkeye-quarantine`).
-- **IAM Access Key Revocation**: Immediately deactivates leaked/compromised credentials and terminates STS sessions.
-- **S3 Public Lockdown**: Enforces AWS S3 Block Public Access (`BlockPublicAcls`, `BlockPublicPolicy`).
-- **VPC NACL Drop Rule**: Inserts high-priority ingress DROP rules in the VPC Network ACL.
-- **Dual Execution Modes**: Supports both **Live AWS Execution** via `boto3` and **Simulation / Dry-Run Mode** for offline evaluation and vivas.
-
-### 3. 📦 AWS S3 Cryptographic Batch Archival
-- Exports incident reports to S3 (`s3://hawkeye-soc-archives/`) with **Server-Side Encryption (SSE-KMS)**.
-- Tags batches with the cryptographic **SHA-256 tamper hash** and metadata.
-- Implements S3 Lifecycle Transition (Standard → AWS Glacier Flexible Archive after 30 days).
-
-### 4. 🐳 Docker & Cloud-Native Containerization
-- **Hardened Dockerfile**: Multi-stage build running as non-root user `socuser` (UID 10001) for container security.
-- **Docker Compose**: Orchestrates Streamlit SOC Frontend and background Telemetry Ingestion Worker on an isolated bridge network:
-  ```bash
-  docker-compose up --build
-  ```
-
-### 5. ☸️ Kubernetes (K8s) Cloud Orchestration
-Production manifests located in `k8s/`:
-- `k8s/namespace.yaml`: Dedicated `hawkeye-soc` namespace.
-- `k8s/deployment.yaml`: Zero-downtime RollingUpdate deployment with health/readiness probes.
-- `k8s/service.yaml`: LoadBalancer service exposing port 80 → 8501.
-- `k8s/configmap.yaml` & `k8s/secret.yaml`: Cloud configuration & secret separation.
-- `k8s/hpa.yaml`: **Horizontal Pod Autoscaler (HPA)** demonstrating **Cloud Elasticity** by autoscaling pods from 2 to 8 replicas based on CPU & traffic volume.
-
-Deploy to any Kubernetes cluster (EKS, GKE, Minikube, Kind):
-```bash
-kubectl apply -f k8s/
-```
-
-### 6. 🏗️ Infrastructure as Code (IaC) with Terraform
-Automated AWS infrastructure provisioning located in `terraform/`:
-- Multi-tier VPC with Public & Private subnets across multiple AZs.
-- CloudWatch Log Group for VPC Flow Logs.
-- S3 Bucket for SOC logs with AES256 encryption and Glacier lifecycle rules.
-- Zero-trust quarantine security group.
-
-Deploy infrastructure:
-```bash
-cd terraform
-terraform init
-terraform plan
-```
-
----
-
-## Dashboard Tabs
-
-| Tab | Key Capabilities |
-|---|---|
-| **🚨 SOC Alert Triage** | Live incident queue with severity color-coding, IP endpoints, port/service, and AI explanations |
-| **☁️ AWS Cloud Telemetry & SOAR** | Multi-VPC telemetry metrics, CIS AWS Benchmark compliance checklist, interactive Boto3 cloud containment buttons & S3 KMS archival |
-| **⚡ Live Severity Simulator** | Interactive slider/input calculator computing live severity scores, likelihood vs impact, and SOAR mitigation scripts |
-| **🗺️ Global Threat Map** | Interactive 3D/2D Pydeck map showing geographical attack origins targeting HawkEye Cloud VPC |
-| **📊 AI / ML Model Benchmark** | Confusion Matrix, Accuracy (97.8% RF / 81.3% IF), Precision (93.3%), Recall & Top feature importances |
-| **🔐 Cryptographic Integrity** | Cryptographic SHA-256 batch hash with live interactive attacker tampering simulation |
-
----
-
-## Running Tests
-
-Run the full pytest suite (34 unit tests covering pipeline, cloud telemetry, Boto3 SOAR, and S3 archival):
-
-```bash
-cd hawkeye
-pytest tests/ -v
-```
-
-All AWS and LLM calls are mocked/simulated in tests — 100% offline executable.
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Language | Python 3.11+ |
-| Cloud Provider | Amazon Web Services (AWS) |
-| Cloud SDK | Boto3 (EC2, S3, IAM, CloudWatch) |
-| Containerization | Docker, Docker Compose |
-| Cloud Orchestration | Kubernetes (K8s), Horizontal Pod Autoscaler (HPA) |
-| Infrastructure as Code | Terraform (HashiCorp AWS Provider) |
-| Machine Learning | scikit-learn (Isolation Forest & Random Forest) |
-| Generative AI | Google Gemini API (gemini-3.6-flash) |
-| Dashboard UI | Streamlit (Custom SOC Dark Theme) |
-| Cryptography | hashlib (SHA-256) |
-
----
+- Run locally with non-sensitive data. Admin and Viewer are demo roles in a shared workspace. There is no account isolation or session authentication.
+- Dashboard AWS actions are dry runs. Map locations and reputation scores are simulated. UNSW timestamps and IP addresses are synthetic.
+- Gemini explanations are optional. A request can send flow attributes to Google. See [configuration and data handling](hawkeye/README.md#optional-gemini-explanations).
 
 ## Authors
 

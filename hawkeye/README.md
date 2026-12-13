@@ -1,204 +1,109 @@
-# 🦅 HawkEye-AI
+# HawkEye-AI developer guide
 
-**Autonomous AI-Assisted Log Triage, Cloud Telemetry & Intrusion Alert System for Multi-Cloud SOC Operations**
+[Project overview and screenshots](../README.md) · [Docker quick start](../README.md#quick-start) · [Investigation walkthrough](../README.md#investigation-walkthrough)
 
-HawkEye-AI is an end-to-end cloud security pipeline that ingests enterprise network & cloud logs (AWS VPC Flow Logs, CloudTrail, UNSW-NB15), detects anomalies using Isolation Forest, scores risk severity, maps threats to the **MITRE ATT&CK Matrix for Cloud**, and executes **automated Cloud SOAR remediations** via AWS Boto3.
+Run the commands below from the `hawkeye/` directory. The web console uses React, TypeScript and Vite. FastAPI serves the compiled frontend and the API on the same port.
 
----
+## Run without Docker
 
-## Architecture
+Use Python 3.12 and Node.js 24 to match the [Dockerfile](Dockerfile). Create and activate a virtual environment.
 
-```
-Cloud / Network Log Sources (AWS VPC Flow, CloudTrail, UNSW-NB15, NSL-KDD)
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  Log Ingestion & Cryptographic Integrity Hashing        │──── SHA-256 batch hash
-│  (Canonical sorting & Tamper detection)                 │     (Zero-trust verification)
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  Multi-Model ML Research Arena & Anomaly Detection      │──── RF (95.0%), XGBoost (95.1%)
-│  (Isolation Forest, Random Forest, XGBoost, LR, MLP)   │     10-Class Attack Taxonomy
-│  + Explainable AI (XAI) & 2D PCA Latent Projection      │     Local Feature Attributions
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  Cloud Risk Scoring Engine                              │──── Likelihood × Impact
-│  (Severity 1 to 5 + Cloud Context Heuristics)           │     (1: Low → 5: Critical)
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  MITRE ATT&CK & CIA Triad Impact Classification         │──── MITRE Cloud Matrix (T1530,
-│  (Confidentiality, Integrity, Availability mapping)     │     T1496, T1078.004, T1562.007)
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  AI Incident Explanation (Google Gemini 3.6 Flash)     │──── Cached plain-English
-│  + Automated Cloud SOAR Remediation (AWS Boto3 SDK)     │     Incident Playbooks
-└──────────────────────────────┬──────────────────────────┘
-                               ▼
-┌─────────────────────────────────────────────────────────┐
-│  SOC Analyst Dashboard (React and FastAPI)              │──── Role-gated (admin/viewer)
-│  (Containerized with Docker & Scaled via Kubernetes HPA)│     CIS AWS Benchmark Checker
-└─────────────────────────────────────────────────────────┘
+**Windows PowerShell**
+
+```powershell
+python -m venv ../.venv
+..\.venv\Scripts\Activate.ps1
 ```
 
----
+**macOS or Linux**
 
-## Quick Start
-
-### 1. Install dependencies
-
-```bash
-cd hawkeye
-pip install -r requirements.txt -r dashboard/requirements.txt
+```sh
+python3.12 -m venv ../.venv
+source ../.venv/bin/activate
 ```
 
-### 2. (Optional) Set up LLM API key
+Install both sets of Python requirements, build the frontend and start the server.
 
-Get a free API key from [Google AI Studio](https://aistudio.google.com/) and set it:
-
-```bash
-# Windows PowerShell
-$env:GEMINI_API_KEY = "your-api-key-here"
-
-# Linux / macOS
-export GEMINI_API_KEY="your-api-key-here"
-```
-
-> If no API key is set, the pipeline runs normally and explanations show a fallback message.
-
-### 3. Run with AWS Cloud Telemetry
-
-HawkEye natively supports AWS VPC Flow Logs and CloudTrail events:
-
-```bash
-# Run pipeline with AWS Cloud Telemetry
-python main.py --data-fmt aws-cloud --max-explain 10
-
-# Run pipeline with UNSW-NB15 / NSL-KDD dataset
-python main.py --data-fmt unsw-nb15 --sample-size 2000
-```
-
-### 4. Launch the SOC Dashboard
-
-```bash
-# Use Node 24 and Python 3.12, or build the Docker image.
+```sh
+python -m pip install -r requirements.txt -r dashboard/requirements.txt
 npm --prefix dashboard/web ci
 npm --prefix dashboard/web run build
 python -m uvicorn dashboard.api:app --host 127.0.0.1 --port 8501
 ```
 
-Open http://127.0.0.1:8501 and select **Analyze logs**. Run the 500-flow sample to compare majority voting with the original batch detector. Open a case to inspect the votes, record a decision and optionally simulate a VPC block. Use **Dismissed** to recover closed cases. The saved batch selector also returns to the current pipeline export.
+Open [the console](http://127.0.0.1:8501) or check the [health endpoint](http://127.0.0.1:8501/_stcore/health). If Docker already occupies port 8501, stop that container before starting Uvicorn.
 
-- Local CSV imports accept 10–5,000 IPv4 flows up to 4 MB. Include `timestamp` (ISO 8601, assumed UTC if unspecified), `src`, `dst`, `protocol_type`, `service`, `bytes_sent` and `bytes_recv`. Optional `binary_label` values 0 and 1 support retrospective comparisons. Use Batch integrity to compare the original file digest.
-- Complete UNSW feature sets use two of three votes from Random Forest, XGBoost and Isolation Forest. Smaller schemas use batch Isolation Forest targeting 15% outliers. The UNSW sample may overlap training and uses synthetic addresses and times. Sample metrics cannot establish operational performance.
-- This is a shared local demo. The role selector is not authentication. Keep the server on loopback and use non-sensitive data. The SQLite ledger under `.review` stores snapshots and analyst notes. Mount that directory for persistence in Docker. Feedback is separate from training labels. Cloud actions are simulations. Gemini explanations are optional.
+For frontend development, keep FastAPI running and use a second terminal.
 
----
-
-## Cloud Computing & AWS Highlights
-
-### 1. ☁️ AWS Cloud Telemetry & Flow Ingestion
-- **AWS VPC Flow Logs (v2)**: Native parsing of VPC network flow records across multiple AWS regions (`us-east-1`, `ap-south-1`, `eu-west-1`, `us-west-2`).
-- **Cloud Attack Vectors**:
-  - `T1530`: S3 Bucket Data Exfiltration
-  - `T1496`: EC2 Cloud Cryptomining (Resource Hijacking)
-  - `T1046`: Cloud VPC Ingress Port Scanning & Security Group Probing
-  - `T1562.007`: Permissive Ingress 0.0.0.0/0 Tampering
-  - `T1078.004`: Cloud IAM Privilege Escalation & Access Key Abuse
-
-### 2. ⚡ Automated Cloud SOAR with AWS Boto3
-- **EC2 Instance Isolation**: Automatically detaches active security groups and attaches a zero-trust quarantine security group (`sg-hawkeye-quarantine`).
-- **IAM Access Key Revocation**: Immediately deactivates leaked/compromised credentials and terminates STS sessions.
-- **S3 Public Lockdown**: Enforces AWS S3 Block Public Access (`BlockPublicAcls`, `BlockPublicPolicy`).
-- **VPC NACL Drop Rule**: Inserts high-priority ingress DROP rules in the VPC Network ACL.
-- **Dual Execution Modes**: Supports both **Live AWS Execution** via `boto3` and **Simulation / Dry-Run Mode** for offline evaluation and vivas.
-
-### 3. 📦 AWS S3 Cryptographic Batch Archival
-- Exports incident reports to S3 (`s3://hawkeye-soc-archives/`) with **Server-Side Encryption (SSE-KMS)**.
-- Tags batches with the cryptographic **SHA-256 tamper hash** and metadata.
-- Implements S3 Lifecycle Transition (Standard → AWS Glacier Flexible Archive after 30 days).
-
-### 4. 🐳 Docker & Cloud-Native Containerization
-- **Hardened Dockerfile**: Multi-stage build running as non-root user `socuser` (UID 10001) for container security.
-- **Docker Compose**: Orchestrates React and FastAPI dashboard and background Telemetry Ingestion Worker on an isolated bridge network:
-  ```bash
-  docker-compose up --build
-  ```
-
-### 5. ☸️ Kubernetes (K8s) Cloud Orchestration
-Production manifests located in `k8s/`:
-- `k8s/namespace.yaml`: Dedicated `hawkeye-soc` namespace.
-- `k8s/deployment.yaml`: Zero-downtime RollingUpdate deployment with health/readiness probes.
-- `k8s/service.yaml`: LoadBalancer service exposing port 80 → 8501.
-- `k8s/configmap.yaml` & `k8s/secret.yaml`: Cloud configuration & secret separation.
-- `k8s/hpa.yaml`: **Horizontal Pod Autoscaler (HPA)** demonstrating **Cloud Elasticity** by autoscaling pods from 2 to 8 replicas based on CPU & traffic volume.
-
-Deploy to any Kubernetes cluster (EKS, GKE, Minikube, Kind):
-```bash
-kubectl apply -f k8s/
+```sh
+npm --prefix dashboard/web run dev
 ```
 
-### 6. 🏗️ Infrastructure as Code (IaC) with Terraform
-Automated AWS infrastructure provisioning located in `terraform/`:
-- Multi-tier VPC with Public & Private subnets across multiple AZs.
-- CloudWatch Log Group for VPC Flow Logs.
-- S3 Bucket for SOC logs with AES256 encryption and Glacier lifecycle rules.
-- Zero-trust quarantine security group.
+Open the URL printed by Vite. Its [development proxy](dashboard/web/vite.config.ts) forwards `/api` to port 8501. Rebuild after editing the frontend to update the version served by FastAPI.
 
-Deploy infrastructure:
-```bash
-cd terraform
-terraform init
-terraform plan
+## Import a flow CSV
+
+Select **Analyze logs → Local CSV** in the Admin demo role. Use a UTF-8 CSV up to 4 MB with one header row and 10–5,000 flows. At least 10 distinct records must remain after deduplication. The [AWS sample](data/aws_cloud_sample.csv) is a ready-to-use example.
+
+| Column | Format |
+| --- | --- |
+| `timestamp` | ISO 8601 timestamp. Missing time zones default to UTC. |
+| `src`, `dst` | Source and destination IPv4 addresses |
+| `protocol_type`, `service` | Protocol and service names such as `tcp` and `https` |
+| `bytes_sent`, `bytes_recv` | Non-negative byte counts |
+| `binary_label` | Optional reference value of 0 for normal or 1 for attack |
+| `flag`, `aws_region`, `instance_id`, `vpc_id`, `action` | Optional connection and cloud context |
+
+The [importer](dashboard/analysis.py) accepts `protocol`, `src_bytes` and `dst_bytes` as aliases. The browser expects normalized flows. For the raw UNSW dataset, use the built-in sample or the CLI below.
+
+- **Detection** uses the [numeric feature list](pipeline/detect.py). With all 39 UNSW features and the three models available, the two classifiers vote at a 0.5 threshold and Isolation Forest votes when its decision score is negative. Two votes flag a flow. Smaller schemas use a batch-fitted Isolation Forest.
+- **Integrity** shows the normalized batch hash. For CSV uploads, select the original file again under **Batch integrity** to compare its SHA-256 digest with the upload digest. A match establishes that the files have the same contents. It cannot authenticate the source.
+- **Review** stores analysis snapshots and timestamped case events in `.review/triage.sqlite3`. Reopening the same analysis preserves prior decisions. Unsaved note drafts stay in the browser tab. Saved training runs live in `.review/runs/`.
+
+## Run the pipeline from the command line
+
+Create the output directory first if the dashboard has not already done so. These examples use the bundled data, skip new Gemini requests and write separate JSON files instead of replacing the default pipeline export.
+
+```sh
+python -c "from pathlib import Path; Path('.review').mkdir(exist_ok=True)"
+python main.py --data-path data/UNSW_NB15_testing-set.csv --data-fmt unsw-nb15 --sample-size 500 --max-explain 0 --output .review/unsw-example.json
+python main.py --data-fmt aws-cloud --max-explain 0 --output .review/aws-example.json
 ```
 
----
+To deliberately replace the batch shown under **Pipeline export**, set `--output alerts.json` and use **Refresh batch**. The standalone Docker image contains the export from build time unless you bind-mount a replacement file.
 
-## Dashboard Tabs
+## Optional Gemini explanations
 
-| Tab | Key Capabilities |
-|---|---|
-| **🚨 SOC Alert Triage** | Live incident queue with severity color-coding, IP endpoints, port/service, and AI explanations |
-| **☁️ AWS Cloud Telemetry & SOAR** | Multi-VPC telemetry metrics, CIS AWS Benchmark compliance checklist, interactive Boto3 cloud containment buttons & S3 KMS archival |
-| **⚡ Live Severity Simulator** | Interactive slider/input calculator computing live severity scores, likelihood vs impact, and SOAR mitigation scripts |
-| **🗺️ Global Threat Map** | Interactive 3D/2D Pydeck map showing geographical attack origins targeting HawkEye Cloud VPC |
-| **📊 AI / ML Model Benchmark** | Confusion Matrix, Accuracy (97.8% RF / 81.3% IF), Precision (93.3%), Recall & Top feature importances |
-| **🔐 Cryptographic Integrity** | Cryptographic SHA-256 batch hash with live interactive attacker tampering simulation |
+The detection and review workflow runs locally without a key. To enable explanations, set `GEMINI_API_KEY` in the server environment before starting the app. For Docker, pass `-e GEMINI_API_KEY` before the image name on the initial run.
 
----
+The [explanation module](pipeline/explain.py) sends protocol, service, connection flag, byte counts, anomaly score and severity to Gemini when a new explanation is requested. It caches responses in `alerts_cache.json` and displays a fallback if the service is unavailable. Keep credentials, logs and cached results private.
 
-## Running Tests
+## Verification
 
-Run the full pytest suite (34 unit tests covering pipeline, cloud telemetry, Boto3 SOAR, and S3 archival):
-
-```bash
-cd hawkeye
-pytest tests/ -v
+```sh
+python -m pytest -q
+npm --prefix dashboard/web run build
+docker compose config --quiet
 ```
 
-All AWS and LLM calls are mocked/simulated in tests — 100% offline executable.
+The frontend build runs TypeScript checks before bundling. To run the Python tests inside the image built in the [quick start](../README.md#quick-start), use the following command.
 
----
+```sh
+docker run --rm hawkeye:local python -m pytest -q -p no:cacheprovider
+```
 
-## Tech Stack
+## Repository map
 
-| Layer | Technology |
-|---|---|
-| Language | Python 3.11+ |
-| Cloud Provider | Amazon Web Services (AWS) |
-| Cloud SDK | Boto3 (EC2, S3, IAM, CloudWatch) |
-| Containerization | Docker, Docker Compose |
-| Cloud Orchestration | Kubernetes (K8s), Horizontal Pod Autoscaler (HPA) |
-| Infrastructure as Code | Terraform (HashiCorp AWS Provider) |
-| Machine Learning | scikit-learn (Isolation Forest & Random Forest) |
-| Generative AI | Google Gemini API (gemini-3.6-flash) |
-| Dashboard UI | React, TypeScript, Vite and FastAPI |
-| Cryptography | hashlib (SHA-256) |
+| Path | Purpose |
+| --- | --- |
+| [dashboard/web](dashboard/web/) | Analyst console, review forms and ML charts |
+| [dashboard/api.py](dashboard/api.py) | HTTP routes, inference, training and simulated cloud actions |
+| [pipeline/triage.py](pipeline/triage.py) | Voting, evidence and retrospective evaluation |
+| [models](models/) | Bundled model artifacts and benchmark summary |
+| [tests](tests/) | Pipeline, model, cloud and review regression tests |
+| [Docker Compose](docker-compose.yml), [Kubernetes](k8s/), [Terraform](terraform/) | Infrastructure examples for separate review |
 
----
+Keep the console on loopback with non-sensitive data. The demo role selector does not authenticate users. The browser's cloud actions are simulations. Infrastructure examples require separate configuration and review before use.
 
 ## Authors
 

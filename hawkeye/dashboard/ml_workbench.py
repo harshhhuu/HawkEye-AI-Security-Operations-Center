@@ -37,7 +37,7 @@ from pipeline.ml_engine import (
 from data.loader import try_load
 
 
-def render_ml_workbench(metadata: dict, project_root: str):
+def render_ml_workbench(metadata: dict, project_root: str, role: str = 'viewer'):
     """Render the full Machine Learning Research & Model Workbench in Streamlit."""
     st.markdown("### 🧠 Machine Learning Research & Model Workbench")
     st.caption(
@@ -137,7 +137,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                 })
 
         if model_rows:
-            st.dataframe(pd.DataFrame(model_rows), use_container_width=True)
+            st.dataframe(pd.DataFrame(model_rows), width="stretch")
         else:
             st.info("Run `python train_ml.py` to train and populate multi-model arena metrics.")
 
@@ -339,7 +339,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                         xaxis=dict(range=[-0.02, 1.02], gridcolor="rgba(255, 255, 255, 0.07)", zerolinecolor="rgba(255,255,255,0.15)"),
                         yaxis=dict(range=[-0.02, 1.04], gridcolor="rgba(255, 255, 255, 0.07)", zerolinecolor="rgba(255,255,255,0.15)"),
                     )
-                    st.plotly_chart(fig_chart, use_container_width=True)
+                    st.plotly_chart(fig_chart, width="stretch")
 
                 elif diag_view == "🎯 Precision-Recall (PR) Curve":
                     st.markdown("##### 🎯 Precision-Recall Space (Attack Fidelity vs Detection)")
@@ -405,7 +405,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                         xaxis=dict(range=[-0.02, 1.02], gridcolor="rgba(255, 255, 255, 0.07)"),
                         yaxis=dict(range=[-0.02, 1.04], gridcolor="rgba(255, 255, 255, 0.07)"),
                     )
-                    st.plotly_chart(fig_pr, use_container_width=True)
+                    st.plotly_chart(fig_pr, width="stretch")
 
                 else:  # Radar Comparison
                     st.markdown("##### 🕸️ Multi-Metric Radar Comparison")
@@ -444,7 +444,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                         margin=dict(l=40, r=40, t=30, b=30),
                         height=430,
                     )
-                    st.plotly_chart(fig_radar, use_container_width=True)
+                    st.plotly_chart(fig_radar, width="stretch")
             else:
                 st.info("Interactive Plotly curves available when plotly is installed.")
 
@@ -595,7 +595,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                 per_class = mc_bench.get("per_class_metrics", [])
                 if per_class:
                     pc_df = pd.DataFrame(per_class)
-                    st.dataframe(pc_df, use_container_width=True)
+                    st.dataframe(pc_df, width="stretch")
 
             with col_mc_chart:
                 st.markdown("##### 📊 Per-Class F1-Score Comparison")
@@ -616,7 +616,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                         height=320,
                         margin=dict(l=20, r=20, t=20, b=40),
                     )
-                    st.plotly_chart(fig_mc, use_container_width=True)
+                    st.plotly_chart(fig_mc, width="stretch")
 
             # Confusion Matrix Heatmap
             cm_matrix = mc_bench.get("confusion_matrix")
@@ -637,7 +637,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                     plot_bgcolor="rgba(0,0,0,0)",
                     height=450,
                 )
-                st.plotly_chart(fig_heat, use_container_width=True)
+                st.plotly_chart(fig_heat, width="stretch")
 
     # -------------------------------------------------------------------
     # SUBTAB 3: Live What-If ML Sandbox & Local XAI
@@ -820,7 +820,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                         height=260,
                         margin=dict(l=20, r=20, t=10, b=30),
                     )
-                    st.plotly_chart(fig_xai, use_container_width=True)
+                    st.plotly_chart(fig_xai, width="stretch")
 
                 for itm in xai_items:
                     st.markdown(f"- **{itm['feature']}**: {itm['reason']} (Gini Model Weight: {itm['importance']:.3f})")
@@ -866,7 +866,7 @@ def render_ml_workbench(metadata: dict, project_root: str):
                     plot_bgcolor="rgba(0,0,0,0)",
                     height=420,
                 )
-                st.plotly_chart(fig_pca, use_container_width=True)
+                st.plotly_chart(fig_pca, width="stretch")
 
         with pca_col2:
             st.markdown("##### 🌟 Global Feature Importance (Random Forest Gini MDI)")
@@ -889,14 +889,17 @@ def render_ml_workbench(metadata: dict, project_root: str):
                         height=340,
                         margin=dict(l=20, r=20, t=10, b=30),
                     )
-                    st.plotly_chart(fig_fi, use_container_width=True)
+                    st.plotly_chart(fig_fi, width="stretch")
                 else:
-                    st.dataframe(tf_df, use_container_width=True)
+                    st.dataframe(tf_df, width="stretch")
 
     # -------------------------------------------------------------------
     # SUBTAB 5: Model Retraining & Tuning Studio
     # -------------------------------------------------------------------
     with subtab_retrain:
+        if role != 'admin':
+            st.info('Select the admin demo role to retrain workspace models.')
+            return
         st.markdown("#### 🛠️ Dynamic Model Retraining & Hyperparameter Tuning")
         st.caption("Fine-tune model hyperparameters, retrain across UNSW-NB15 dataset, and save updated artifacts live into `hawkeye/models`.")
 

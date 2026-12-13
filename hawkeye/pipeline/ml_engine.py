@@ -332,6 +332,7 @@ def train_benchmark_arena(
     test_size: float = 0.25,
     random_state: int = 42,
     contamination: float = 0.15,
+    forest_trees: int = 60,
 ) -> Dict[str, Any]:
     """
     Train and benchmark multiple ML models side-by-side on ground truth telemetry:
@@ -397,7 +398,7 @@ def train_benchmark_arena(
     # 2. Random Forest Classifier (Supervised Tree Ensemble)
     t0 = time.time()
     rf = RandomForestClassifier(
-        n_estimators=60,
+        n_estimators=forest_trees,
         max_depth=12,
         random_state=random_state,
         n_jobs=-1,
@@ -713,7 +714,8 @@ def predict_flow_sample(
     """
     # Create single-row DataFrame
     df_sample = pd.DataFrame([flow_dict])
-    X = preprocessor.transform(df_sample)
+    # The tree ensembles train on raw columns. Scaling is reserved for LR and MLP.
+    X = df_sample.reindex(columns=preprocessor.feature_names, fill_value=0).fillna(0).values
 
     results = {}
 

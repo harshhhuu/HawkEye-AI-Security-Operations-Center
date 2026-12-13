@@ -39,7 +39,7 @@ Cloud / Network Log Sources (AWS VPC Flow, CloudTrail, UNSW-NB15, NSL-KDD)
 └──────────────────────────────┬──────────────────────────┘
                                ▼
 ┌─────────────────────────────────────────────────────────┐
-│  Cloud-Native SOC Analyst Dashboard (Streamlit)         │──── Role-gated (admin/viewer)
+│  SOC Analyst Dashboard (React and FastAPI)              │──── Role-gated (admin/viewer)
 │  (Containerized with Docker & Scaled via Kubernetes HPA)│     CIS AWS Benchmark Checker
 └─────────────────────────────────────────────────────────┘
 ```
@@ -52,7 +52,7 @@ Cloud / Network Log Sources (AWS VPC Flow, CloudTrail, UNSW-NB15, NSL-KDD)
 
 ```bash
 cd hawkeye
-pip install -r requirements.txt
+pip install -r requirements.txt -r dashboard/requirements.txt
 ```
 
 ### 2. (Optional) Set up LLM API key
@@ -84,8 +84,17 @@ python main.py --data-fmt unsw-nb15 --sample-size 2000
 ### 4. Launch the SOC Dashboard
 
 ```bash
-streamlit run dashboard/app.py
+# Use Node 24 and Python 3.12, or build the Docker image.
+npm --prefix dashboard/web ci
+npm --prefix dashboard/web run build
+python -m uvicorn dashboard.api:app --host 127.0.0.1 --port 8501
 ```
+
+Open http://127.0.0.1:8501 and select **Analyze logs**. Run the 500-flow sample to compare majority voting with the original batch detector. Open a case to inspect the votes, record a decision and optionally simulate a VPC block. Use **Dismissed** to recover closed cases. The saved batch selector also returns to the current pipeline export.
+
+- Local CSV imports accept 10–5,000 IPv4 flows up to 4 MB. Include `timestamp` (ISO 8601, assumed UTC if unspecified), `src`, `dst`, `protocol_type`, `service`, `bytes_sent` and `bytes_recv`. Optional `binary_label` values 0 and 1 support retrospective comparisons. Use Batch integrity to compare the original file digest.
+- Complete UNSW feature sets use two of three votes from Random Forest, XGBoost and Isolation Forest. Smaller schemas use batch Isolation Forest targeting 15% outliers. The UNSW sample may overlap training and uses synthetic addresses and times. Sample metrics cannot establish operational performance.
+- This is a shared local demo. The role selector is not authentication. Keep the server on loopback and use non-sensitive data. The SQLite ledger under `.review` stores snapshots and analyst notes. Mount that directory for persistence in Docker. Feedback is separate from training labels. Cloud actions are simulations. Gemini explanations are optional.
 
 ---
 
@@ -114,7 +123,7 @@ streamlit run dashboard/app.py
 
 ### 4. 🐳 Docker & Cloud-Native Containerization
 - **Hardened Dockerfile**: Multi-stage build running as non-root user `socuser` (UID 10001) for container security.
-- **Docker Compose**: Orchestrates Streamlit SOC Frontend and background Telemetry Ingestion Worker on an isolated bridge network:
+- **Docker Compose**: Orchestrates React and FastAPI dashboard and background Telemetry Ingestion Worker on an isolated bridge network:
   ```bash
   docker-compose up --build
   ```
@@ -186,7 +195,7 @@ All AWS and LLM calls are mocked/simulated in tests — 100% offline executable.
 | Infrastructure as Code | Terraform (HashiCorp AWS Provider) |
 | Machine Learning | scikit-learn (Isolation Forest & Random Forest) |
 | Generative AI | Google Gemini API (gemini-3.6-flash) |
-| Dashboard UI | Streamlit (Custom SOC Dark Theme) |
+| Dashboard UI | React, TypeScript, Vite and FastAPI |
 | Cryptography | hashlib (SHA-256) |
 
 ---

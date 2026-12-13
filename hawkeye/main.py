@@ -24,10 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from data.loader import try_load, load_logs
 from pipeline.ingest import ingest
-from pipeline.detect import detect_anomalies
-from pipeline.score import apply_risk_scores
+from pipeline.triage import triage, build_alert
+from pipeline.ml_engine import load_ml_artifacts
 from pipeline.explain import explain_alerts
-from pipeline.threat_intel import map_mitre_and_cia
 from pipeline.geoip import enrich_alert_geo
 from pipeline.playbooks import generate_playbook
 from pipeline.benchmark import evaluate_isolation_forest, train_and_evaluate_supervised_rf
@@ -90,15 +89,16 @@ def run_pipeline(
     print()
 
     # --- Step 3: Detect Anomalies ---
-    print("[3/5] Running anomaly detection (Isolation Forest)...")
-    detected_df = detect_anomalies(clean_df)
+    print("[3/5] Running detection and comparing model decisions...")
+    artifacts = load_ml_artifacts(os.path.join(project_root, "models"))
+    detected_df, evidence, evaluation = triage(clean_df, artifacts)
     flagged_count = detected_df["is_flagged"].sum()
     print(f"       Flagged: {flagged_count} / {len(detected_df)} entries")
     print()
 
     # --- Step 4: Risk Scoring ---
     print("[4/5] Scoring risk severity...")
-    scored_df = apply_risk_scores(detected_df)
+    scored_df = detected_df
     if flagged_count > 0:
         severity_dist = (
             scored_df[scored_df["is_flagged"]]
@@ -123,24 +123,8 @@ def run_pipeline(
 
     # Convert to serializable format
     alerts_list = []
-    for _, row in flagged_alerts.iterrows():
-        alert = {
-            "timestamp": str(row.get("timestamp", "")),
-            "src": str(row.get("src", "")),
-            "dst": str(row.get("dst", "")),
-            "protocol": str(row.get("protocol_type_original", row.get("protocol_type", ""))),
-            "service": str(row.get("service_original", row.get("service", ""))),
-            "flag": str(row.get("flag_original", row.get("flag", ""))),
-            "bytes_sent": int(row.get("bytes_sent", 0)),
-            "bytes_recv": int(row.get("bytes_recv", 0)),
-            "anomaly_score": round(float(row.get("anomaly_score", 0)), 4),
-            "severity": int(row.get("severity", 0)),
-            "explanation": str(row.get("explanation", "")),
-            "label": str(row.get("label", "")),
-        }
-        # Step 1: Enrich with MITRE ATT&CK & CIA Triad
-        mitre_cia = map_mitre_and_cia(row.to_dict())
-        alert.update(mitre_cia)
+    for idx, row in flagged_alerts.iterrows():
+        alert = build_alert(row, evidence.get(idx))
 
         # Bonus: Enrich with GeoIP Threat Intelligence
         geo = enrich_alert_geo(alert)
@@ -184,6 +168,7 @@ def run_pipeline(
             "total_logs_processed": len(df),
             "total_flagged": len(alerts_list),
             "batch_hash": batch_hash,
+            "evaluation": evaluation,
             "benchmarks": benchmarks,
         },
         "alerts": alerts_list,

@@ -170,6 +170,10 @@ class TestFlowInferenceAndXAI:
         assert "local_xai_explanations" in pred
         assert len(pred["local_xai_explanations"]) > 0
 
+        raw = [[test_flow.get(name, 0) for name in arena["preprocessor"].feature_names]]
+        expected = arena["trained_models"]["random_forest"].predict_proba(raw)[0, 1]
+        assert pred["random_forest"]["attack_probability"] == round(float(expected), 4)
+
         # Verify XAI explanations have statistical deviation reasoning
         top_exp = pred["local_xai_explanations"][0]
         assert "feature" in top_exp

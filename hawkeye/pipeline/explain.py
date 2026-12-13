@@ -95,7 +95,7 @@ def _save_cache() -> None:
 def _row_hash(row: pd.Series) -> str:
     """Compute a hash key for a log row to use as cache key."""
     key_fields = [
-        str(row.get("protocol_type_original", row.get("protocol_type", ""))),
+        str(row.get("protocol_type_original", row.get("protocol_type", row.get("protocol", "")))),
         str(row.get("service_original", row.get("service", ""))),
         str(row.get("flag_original", row.get("flag", ""))),
         str(row.get("bytes_sent", row.get("src_bytes", 0))),
@@ -105,6 +105,13 @@ def _row_hash(row: pd.Series) -> str:
     ]
     key_str = "|".join(key_fields)
     return hashlib.sha256(key_str.encode("utf-8")).hexdigest()
+
+
+def cached_explanation(row: pd.Series):
+    """Look up a saved explanation without contacting Gemini."""
+    if not _explanation_cache:
+        _load_cache()
+    return _explanation_cache.get(_row_hash(row))
 
 
 def explain_alert(row: pd.Series) -> str:
@@ -123,17 +130,12 @@ def explain_alert(row: pd.Series) -> str:
     """
     global _explanation_cache
 
-    # Ensure cache is loaded
-    if not _explanation_cache:
-        _load_cache()
-
-    # Check cache first
-    row_key = _row_hash(row)
-    if row_key in _explanation_cache:
-        return _explanation_cache[row_key]
+    saved = cached_explanation(row)
+    if saved:
+        return saved
 
     # Build the prompt
-    protocol = row.get("protocol_type_original", row.get("protocol_type", "unknown"))
+    protocol = row.get("protocol_type_original", row.get("protocol_type", row.get("protocol", "unknown")))
     service = row.get("service_original", row.get("service", "unknown"))
     flag = row.get("flag_original", row.get("flag", "unknown"))
     bytes_sent = row.get("bytes_sent", row.get("src_bytes", 0))
@@ -162,17 +164,17 @@ def explain_alert(row: pd.Series) -> str:
     try:
         genai.configure(api_key=api_key)
         model = genai.GenerativeModel(GEMINI_MODEL)
-        response = model.generate_content(prompt)
+        response = model.generate_content(prompt, request_options={"timeout": 15, "retry": None})
         explanation = response.text.strip()
 
         # Cache the result
-        _explanation_cache[row_key] = explanation
+        _explanation_cache[_row_hash(row)] = explanation
         _save_cache()
 
         return explanation
 
     except Exception as e:
-        print(f"[explain] API call failed: {e}")
+        print(f"[explain] API call failed: {type(e).__name__}")
         return FALLBACK_MESSAGE
 
 

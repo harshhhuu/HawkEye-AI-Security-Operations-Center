@@ -16,6 +16,10 @@ Run:
 import os
 import sys
 import json
+import hashlib
+from html import escape
+from ipaddress import ip_address
+from pathlib import Path
 import pandas as pd
 import streamlit as st
 
@@ -24,38 +28,17 @@ try:
 except ImportError:
     pdk = None
 
-try:
-    import plotly.express as px
-    import plotly.graph_objects as go
-    HAS_PLOTLY = True
-except ImportError:
-    HAS_PLOTLY = False
-
 # Add project root to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from auth.roles import can_dismiss_alert, get_role_permissions
-from pipeline.ingest import verify_batch
-from pipeline.score import risk_score
+from dashboard.review import dismissed_alerts, set_dismissed
+from auth.roles import get_role_permissions
+from pipeline.score import score_components, risk_score
 from pipeline.threat_intel import map_mitre_and_cia
 from pipeline.playbooks import generate_playbook
-from pipeline.explain import explain_alert
+from pipeline.explain import cached_explanation, explain_alert
 from cloud.aws_remediation import AWSRemediationEngine
 from cloud.aws_s3 import archive_alerts_to_s3
-from pipeline.ml_engine import (
-    load_ml_artifacts,
-    save_ml_artifacts,
-    train_benchmark_arena,
-    train_multiclass_attack_classifier,
-    compute_pca_projection,
-    predict_flow_sample,
-    PRESET_FLOW_PROFILES,
-    MLPreprocessor,
-)
-from data.loader import try_load
-from dashboard.ml_workbench import render_ml_workbench
-
-
 # ---------------------------------------------------------------------------
 # Page Configuration
 # ---------------------------------------------------------------------------
@@ -63,7 +46,7 @@ st.set_page_config(
     page_title="HawkEye-AI | SOC & AI/ML Intelligence Dashboard",
     page_icon="🦅",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 # ---------------------------------------------------------------------------
@@ -71,7 +54,14 @@ st.set_page_config(
 # ---------------------------------------------------------------------------
 st.markdown("""
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+    [data-testid="stMainBlockContainer"] {padding-top:4rem;}
+    .triage-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(8.5rem,100%),1fr));gap:.65rem;margin-bottom:1rem;}
+    .triage-metrics .metric-card {padding:.8rem .5rem;}
+    .alert-card, .metric-card { overflow-wrap: anywhere; }
+    .alert-facts {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr)); gap:.75rem; font-size:.9rem;}
+    .main-header {flex-wrap:wrap;gap:.6rem;}
+    :focus-visible {outline: 3px solid #38bdf8; outline-offset:2px;}
+    @media(max-width:700px){ .main-header {padding:1rem!important;} }
 
     html, body, [class*="css"] {
         font-family: 'Inter', sans-serif;
@@ -210,23 +200,22 @@ st.markdown("""
 # ---------------------------------------------------------------------------
 # Data Loading
 # ---------------------------------------------------------------------------
-@st.cache_data
-def load_alerts():
-    """Load alerts from alerts.json."""
-    alerts_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "alerts.json"
-    )
-    alerts_path = os.path.normpath(alerts_path)
+ALERT_PATH = Path(__file__).resolve().parents[1] / "alerts.json"
 
-    if not os.path.exists(alerts_path):
-        return None, None
 
-    with open(alerts_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-
-    alerts_df = pd.DataFrame(data.get("alerts", []))
-    metadata = data.get("metadata", {})
-    return alerts_df, metadata
+@st.cache_data(max_entries=3)
+def load_alerts(file_version):
+    """Cache only the current revision of the pipeline export."""
+    raw = ALERT_PATH.read_bytes()
+    data = json.loads(raw)
+    records = data["alerts"]
+    if not isinstance(records, list) or not isinstance(data.get("metadata", {}), dict):
+        raise ValueError("Invalid batch format")
+    frame = pd.DataFrame(records)
+    if not frame.empty:
+        if "severity" not in frame or not frame["severity"].isin(range(1, 6)).all():
+            raise ValueError("Invalid incident severity")
+    return frame, data.get("metadata", {}), hashlib.sha256(raw).hexdigest()
 
 
 SEVERITY_LABELS = {
@@ -250,37 +239,38 @@ SEVERITY_COLORS = {
 # Main App
 # ---------------------------------------------------------------------------
 def main():
-    alerts_df, metadata = load_alerts()
+    batch_error = None
+    try:
+        info = ALERT_PATH.stat()
+        alerts_df, metadata, batch = load_alerts((info.st_mtime_ns, info.st_size))
+    except FileNotFoundError:
+        batch_error = "No incident batch yet. Run python main.py to generate alerts.json."
+    except (OSError, TypeError, ValueError, KeyError):
+        batch_error = "The incident batch could not be read. Check alerts.json, then retry."
+    if batch_error:
+        alerts_df, metadata, batch = pd.DataFrame(), {}, ""
+    dismissed = dismissed_alerts(batch)
 
     # ---- Sidebar ----
     with st.sidebar:
         st.markdown("## 🦅 HawkEye-AI")
-        st.caption("Cloud Computing & Cyber Security SOC Platform")
+        st.caption("Shared analyst workspace")
         st.markdown("---")
 
         # Role Selector
-        st.markdown("### 👤 User Persona / Role")
         role = st.selectbox(
-            "Active Role",
+            "Demo role",
             options=["admin", "viewer"],
             index=0,
             help="Admin can dismiss alerts, execute mitigations, and export data.",
         )
         permissions = get_role_permissions(role)
-        role_color = "#4ade80" if role == "admin" else "#facc15"
-        st.markdown(
-            f'<p style="color:{role_color}; font-weight:600; font-size:0.88rem;">'
-            f'Role: {role.upper()} ({("Read & Write" if role=="admin" else "Read Only")})</p>',
-            unsafe_allow_html=True,
-        )
-
-        st.markdown("---")
-
         # Filters
         st.markdown("### 🔍 Triage Filters")
 
+        revision = st.session_state.get("filter_revision", 0)
         severity_range = st.slider(
-            "Severity Range",
+            "Severity Range", key=f"severity_range_{revision}",
             min_value=1,
             max_value=5,
             value=(1, 5),
@@ -288,28 +278,18 @@ def main():
         )
 
         cia_filter = st.selectbox(
-            "CIA Triad Filter",
+            "CIA Triad Filter", key=f"cia_filter_{revision}",
             options=["All", "Confidentiality", "Integrity", "Availability"],
             index=0,
             help="Filter by primary impact dimension on the CIA Triad.",
         )
 
         search_query = st.text_input(
-            "Search Telemetry",
+            "Search Telemetry", key=f"telemetry_search_{revision}",
             placeholder="IP, port, service, attack category...",
         )
 
         st.markdown("---")
-
-        # Quick stats in sidebar
-        if alerts_df is not None and not alerts_df.empty:
-            st.markdown("### ⚡ Threat Velocity")
-            st.write(f"• **Active Alerts:** {len(alerts_df)}")
-            if "cia_impact" in alerts_df.columns:
-                cia_counts = alerts_df["cia_impact"].value_counts().to_dict()
-                st.write(f"• **Confidentiality:** {cia_counts.get('Confidentiality', 0)}")
-                st.write(f"• **Integrity:** {cia_counts.get('Integrity', 0)}")
-                st.write(f"• **Availability:** {cia_counts.get('Availability', 0)}")
 
     # ---- Header ----
     st.markdown(
@@ -318,21 +298,12 @@ def main():
         '<h1>🦅 HawkEye-AI — Security Operations Center</h1>'
         '<p>Autonomous Anomaly Detection, MITRE ATT&CK Mapping & AI Incident Response</p>'
         '</div>'
-        '<div style="text-align:right;">'
-        '<span style="background:rgba(34,197,94,0.15); color:#22c55e; border:1px solid #22c55e; padding:4px 10px; border-radius:6px; font-weight:600; font-size:0.8rem;">● SOC LIVE</span>'
-        '</div>'
         '</div>',
         unsafe_allow_html=True,
     )
 
-    if alerts_df is None or alerts_df.empty:
-        st.warning("⚠️ No alerts found. Run `python main.py` first to generate alerts.json.")
-        st.code("cd hawkeye\npython main.py", language="bash")
-        return
-
-    # Session state for dismissed alerts
-    if "dismissed" not in st.session_state:
-        st.session_state.dismissed = set()
+    if alerts_df.empty:
+        alerts_df = pd.DataFrame(columns=["severity"])
 
     # Apply filters
     filtered_df = alerts_df.copy()
@@ -344,211 +315,197 @@ def main():
     if cia_filter != "All" and "cia_impact" in filtered_df.columns:
         filtered_df = filtered_df[filtered_df["cia_impact"] == cia_filter]
 
-    if search_query:
-        mask = filtered_df.astype(str).apply(
-            lambda row: row.str.contains(search_query, case=False).any(), axis=1
+    if search_query.strip() and not filtered_df.empty:
+        fields = ["src", "dst", "service", "protocol", "label", "src_city", "src_country",
+                  "mitre_technique_id", "mitre_technique_name", "port", "src_port", "dst_port"]
+        mask = filtered_df.filter(items=fields).astype(str).apply(
+            lambda row: row.str.contains(search_query.strip(), case=False, regex=False).any(), axis=1
         )
         filtered_df = filtered_df[mask]
 
-    if st.session_state.dismissed:
-        filtered_df = filtered_df[~filtered_df.index.isin(st.session_state.dismissed)]
+    matches = filtered_df
+    filtered_df = matches[~matches.index.isin(dismissed)]
 
-    # Top KPI Metrics Row
-    kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
-    total_processed = metadata.get("total_logs_processed", len(alerts_df))
-    active_alerts = len(filtered_df)
-    critical_alerts = len(filtered_df[filtered_df["severity"] >= 4])
-    high_alerts = len(filtered_df[filtered_df["severity"] == 3])
-    avg_reputation = (
-        round(filtered_df["threat_reputation_score"].mean(), 1)
-        if "threat_reputation_score" in filtered_df.columns and not filtered_df.empty
-        else 65.0
-    )
-
-    with kpi1:
-        st.markdown(
-            '<div class="metric-card">'
-            f'<p class="metric-value" style="color:#38bdf8;">{total_processed}</p>'
-            '<p class="metric-label">Logs Ingested</p>'
-            '</div>',
-            unsafe_allow_html=True,
-        )
-    with kpi2:
-        st.markdown(
-            '<div class="metric-card">'
-            f'<p class="metric-value" style="color:#ff4b4b;">{active_alerts}</p>'
-            '<p class="metric-label">Flagged Anomalies</p>'
-            '</div>',
-            unsafe_allow_html=True,
-        )
-    with kpi3:
-        st.markdown(
-            '<div class="metric-card">'
-            f'<p class="metric-value" style="color:#ef4444;">{critical_alerts}</p>'
-            '<p class="metric-label">Critical (Sev 4-5)</p>'
-            '</div>',
-            unsafe_allow_html=True,
-        )
-    with kpi4:
-        st.markdown(
-            '<div class="metric-card">'
-            f'<p class="metric-value" style="color:#fb923c;">{high_alerts}</p>'
-            '<p class="metric-label">High Severity (Sev 3)</p>'
-            '</div>',
-            unsafe_allow_html=True,
-        )
-    with kpi5:
-        st.markdown(
-            '<div class="metric-card">'
-            f'<p class="metric-value" style="color:#eab308;">{avg_reputation}%</p>'
-            '<p class="metric-label">Mean Threat Score</p>'
-            '</div>',
-            unsafe_allow_html=True,
+    def triage():
+        if batch_error:
+            st.error(batch_error)
+            st.button("Retry")
+            return
+        if alerts_df.empty:
+            st.info("This batch contains no flagged incidents.")
+        # Top KPI Metrics Row
+        total_processed = metadata.get("total_logs_processed", len(alerts_df))
+        active_alerts = len(filtered_df)
+        critical_alerts = len(filtered_df[filtered_df["severity"] >= 4])
+        high_alerts = len(filtered_df[filtered_df["severity"] == 3])
+        avg_reputation = (
+            round(filtered_df["threat_reputation_score"].mean(), 1)
+            if "threat_reputation_score" in filtered_df.columns and not filtered_df.empty
+            else None
         )
 
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    # -----------------------------------------------------------------------
-    # Main Tabs: SOC Alert Triage | Geo Threat Map | AI/ML Benchmarks | Cryptography
-    # -----------------------------------------------------------------------
-    tab_alerts, tab_cloud, tab_live_severity, tab_map, tab_benchmark, tab_integrity = st.tabs([
-        "🚨 SOC Alert Triage",
-        "☁️ AWS Cloud Telemetry & SOAR",
-        "⚡ Live Severity & Triage Simulator",
-        "🗺️ Threat Intelligence Map",
-        "📊 AI / ML Research & Model Workbench",
-        "🔐 Cryptographic Integrity",
-    ])
-
-    # -----------------------------------------------------------------------
-    # TAB 1: SOC Alert Triage (Step 1 + Step 3)
-    # -----------------------------------------------------------------------
-    with tab_alerts:
+        metrics = [
+            ("Logs ingested", total_processed, "#38bdf8"),
+            ("Active matches", active_alerts, "#ff4b4b"),
+            ("Critical · Sev 4–5", critical_alerts, "#ef4444"),
+            ("High · Sev 3", high_alerts, "#fb923c"),
+            ("Mean threat score", f"{avg_reputation}%" if avg_reputation is not None else "—", "#eab308"),
+        ]
+        cards = "".join(
+            f'<div class="metric-card"><p class="metric-value" style="color:{color}">{escape(str(value))}</p>'
+            f'<p class="metric-label">{label}</p></div>' for label, value, color in metrics
+        )
+        st.markdown(f'<div class="triage-metrics">{cards}</div>', unsafe_allow_html=True)
+        if "review_notice" in st.session_state:
+            st.success(st.session_state.pop("review_notice"))
+        queue = st.radio("Incident queue", ["Active", "Dismissed"], horizontal=True)
+        reviewing_dismissed = queue == "Dismissed"
+        queue_df = matches[matches.index.isin(dismissed)] if reviewing_dismissed else filtered_df
         col_ctrl1, col_ctrl2 = st.columns([2, 1])
         with col_ctrl1:
-            st.markdown("### 📋 Active Security Incidents")
+            st.markdown("### Incident review")
         with col_ctrl2:
-            sort_by = st.selectbox(
-                "Sort Alerts By",
-                ["Severity (High to Low)", "Severity (Low to High)", "Anomaly Magnitude", "Timestamp"],
-                index=0,
-            )
+            sort_options = ["Severity (High to Low)", "Severity (Low to High)"]
+            if "anomaly_score" in alerts_df:
+                sort_options.append("Anomaly Magnitude")
+            if "timestamp" in alerts_df:
+                sort_options.append("Timestamp")
+            sort_by = st.selectbox("Sort alerts by", sort_options)
 
-        if filtered_df.empty:
-            st.info("No alerts match the current filter selection.")
+        if queue_df.empty:
+            st.info(f"No {queue.lower()} incidents match. Adjust the filters or switch queues.")
+            if search_query or cia_filter != "All" or severity_range != (1, 5):
+                def clear_filters():
+                    st.session_state.filter_revision = revision + 1
+                st.button("Clear filters", on_click=clear_filters)
         else:
             if sort_by == "Severity (High to Low)":
-                display_df = filtered_df.sort_values("severity", ascending=False)
+                display_df = queue_df.sort_values("severity", ascending=False)
             elif sort_by == "Severity (Low to High)":
-                display_df = filtered_df.sort_values("severity", ascending=True)
+                display_df = queue_df.sort_values("severity", ascending=True)
             elif sort_by == "Anomaly Magnitude":
-                display_df = filtered_df.sort_values("anomaly_score", ascending=True)
+                display_df = queue_df.sort_values("anomaly_score", ascending=True)
             else:
-                display_df = filtered_df.sort_values("timestamp", ascending=False)
+                display_df = queue_df.sort_values("timestamp", ascending=False)
 
-            for idx, row in display_df.iterrows():
-                sev = int(row.get("severity", 1))
-                sev_color = SEVERITY_COLORS.get(sev, "#8892a4")
-                sev_label = SEVERITY_LABELS.get(sev, f"Sev-{sev}")
+            st.caption(f"{len(display_df)} {queue.lower()} incidents")
+            def incident_label(i):
+                incident = display_df.loc[i]
+                return (f"#{i} · Severity {incident['severity']} · "
+                        f"{incident.get('src', 'Unknown source')} → {incident.get('dst', 'Unknown target')}")
 
-                cia = row.get("cia_impact", "Confidentiality")
-                cia_class = "cia-badge-c" if cia == "Confidentiality" else ("cia-badge-i" if cia == "Integrity" else "cia-badge-a")
+            idx = st.selectbox("Inspect incident", display_df.index.tolist(), format_func=incident_label)
+            row = display_df.loc[idx]
 
-                mitre_id = row.get("mitre_technique_id", "T1499")
-                mitre_name = row.get("mitre_technique_name", "Endpoint Threat")
-                mitre_url = row.get("mitre_url", "https://attack.mitre.org/")
+            sev = int(row.get("severity", 1))
+            sev_color = SEVERITY_COLORS.get(sev, "#8892a4")
+            sev_label = SEVERITY_LABELS.get(sev, f"Sev-{sev}")
 
-                src_ip = row.get("src", "N/A")
-                dst_ip = row.get("dst", "N/A")
-                country = row.get("src_country", "Unknown")
-                city = row.get("src_city", "Unknown")
-                asn = row.get("src_asn", "Unknown ASN")
-                threat_score = row.get("threat_reputation_score", 50)
+            cia = row.get("cia_impact", "Confidentiality")
+            cia_class = "cia-badge-c" if cia == "Confidentiality" else ("cia-badge-i" if cia == "Integrity" else "cia-badge-a")
 
-                with st.container():
-                    st.markdown(
-                        f"""
-                        <div class="alert-card">
-                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem;">
-                                <div>
-                                    <span style="color:{sev_color}; font-weight:700; font-size:1.05rem; margin-right:10px;">⬤ {sev_label}</span>
-                                    <span class="{cia_class}">CIA: {cia}</span>
-                                    <a href="{mitre_url}" target="_blank" class="mitre-badge" style="margin-left:6px;">🛡️ MITRE {mitre_id}: {mitre_name}</a>
-                                    <span class="geo-badge" style="margin-left:6px;">🌐 {city}, {country} ({asn})</span>
-                                </div>
-                                <div>
-                                    <span style="font-size:0.85rem; color:#8892a4;">Threat Rep: <strong style="color:#ef4444;">{threat_score}%</strong></span>
-                                </div>
+            mitre_id = row.get("mitre_technique_id", "T1499")
+            mitre_name = row.get("mitre_technique_name", "Endpoint Threat")
+            mitre_url = row.get("mitre_url", "https://attack.mitre.org/")
+
+            src_ip = row.get("src", "N/A")
+            dst_ip = row.get("dst", "N/A")
+            country = row.get("src_country", "Unknown")
+            city = row.get("src_city", "Unknown")
+            asn = row.get("src_asn", "Unknown ASN")
+            threat_score = row.get("threat_reputation_score", 50)
+
+            with st.container():
+                st.markdown(
+                    f"""
+                    <div class="alert-card">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem;">
+                            <div>
+                                <span style="color:{sev_color}; font-weight:700; font-size:1.05rem; margin-right:10px;">{sev_label}</span>
+                                <span class="{cia_class}">CIA: {escape(str(cia))}</span>
+                                <a href="{escape(mitre_url) if str(mitre_url).startswith('https://attack.mitre.org/') else 'https://attack.mitre.org/'}" target="_blank" class="mitre-badge" style="margin-left:6px;">🛡️ MITRE {escape(str(mitre_id))}: {escape(str(mitre_name))}</a>
+                                <span class="geo-badge" style="margin-left:6px;">🌐 {escape(str(city))}, {escape(str(country))} ({escape(str(asn))})</span>
                             </div>
-                            <div style="display:grid; grid-template-columns: 1.2fr 1.2fr 1fr 1fr 1fr; gap:10px; font-size:0.86rem; color:#cbd5e1; margin-bottom:0.5rem;">
-                                <div><strong>Source:</strong> <code>{src_ip}</code></div>
-                                <div><strong>Destination:</strong> <code>{dst_ip}</code></div>
-                                <div><strong>Proto / Port:</strong> {row.get('protocol', 'tcp').upper()} / {row.get('service', 'http')}</div>
-                                <div><strong>Transfer:</strong> {row.get('bytes_sent', 0):,} B sent</div>
-                                <div><strong>Anomaly Score:</strong> <code style="color:#ff6b6b;">{row.get('anomaly_score', 0):.4f}</code></div>
+                            <div>
+                                <span style="font-size:0.85rem; color:#8892a4;">Threat Rep: <strong style="color:#ef4444;">{escape(str(threat_score))}%</strong></span>
                             </div>
                         </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
+                        <div class="alert-facts">
+                            <div><strong>Source:</strong> <code>{escape(str(src_ip))}</code></div>
+                            <div><strong>Destination:</strong> <code>{escape(str(dst_ip))}</code></div>
+                            <div><strong>Protocol / service:</strong> {escape(str(row.get('protocol', 'tcp')).upper())} / {escape(str(row.get('service', 'http')))}</div>
+                            <div><strong>Transfer:</strong> {row.get('bytes_sent', 0):,} B sent</div>
+                            <div><strong>Anomaly Score:</strong> <code style="color:#ff6b6b;">{row.get('anomaly_score', 0):.4f}</code></div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
-                    # Expandable Actions & Explanations
-                    exp_col1, exp_col2 = st.columns([1, 1])
+                # Expandable Actions & Explanations
+                exp_col1, exp_col2 = st.columns([1, 1])
 
-                    with exp_col1:
-                        # Check session state override first
-                        current_exp = st.session_state.get(f"exp_{idx}", row.get("explanation", ""))
-                        is_fallback = not current_exp or "[LLM unavailable]" in current_exp
+                with exp_col1:
+                    # Check session state override first
+                    current_exp = st.session_state.get(f"exp_{batch}_{idx}", row.get("explanation", ""))
+                    if not current_exp or "[LLM unavailable]" in current_exp:
+                        current_exp = cached_explanation(row) or ""
+                    is_fallback = not current_exp or "[LLM unavailable]" in current_exp
 
-                        with st.expander(f"🤖 AI Analyst Explanation", expanded=not is_fallback):
-                            if is_fallback:
-                                st.caption("No cached explanation found for this alert.")
-                                if st.button("✨ Generate Explanation with Gemini", key=f"btn_exp_{idx}", use_container_width=True):
-                                    with st.spinner("Analyzing telemetry with Gemini..."):
-                                        new_explanation = explain_alert(row)
-                                        st.session_state[f"exp_{idx}"] = new_explanation
+                    with st.expander(f"🤖 AI Analyst Explanation", expanded=not is_fallback):
+                        if is_fallback:
+                            st.caption("No saved explanation for this incident.")
+                            if st.button("✨ Generate Explanation with Gemini", key=f"btn_exp_{idx}", width="stretch"):
+                                with st.spinner("Analyzing telemetry with Gemini..."):
+                                    new_explanation = explain_alert(row)
+                                    st.session_state[f"exp_{batch}_{idx}"] = new_explanation
+                                    if "[LLM unavailable]" in new_explanation:
+                                        st.warning("Gemini is unavailable. Review the incident evidence or retry.")
+                                    else:
                                         st.rerun()
-                            else:
-                                st.markdown(
-                                    f'<div style="background:#0f172a; border-left:3px solid #38bdf8; border-radius:6px; padding:0.8rem 1rem;">'
-                                    f'<span style="font-size:0.75rem; font-weight:600; color:#38bdf8; text-transform:uppercase; letter-spacing:0.05em;">Google Gemini Analysis</span>'
-                                    f'<p style="font-size:0.92rem; line-height:1.5; color:#e2e8f0; margin:0.4rem 0 0 0;">{current_exp}</p>'
-                                    f'</div>',
-                                    unsafe_allow_html=True,
+                        else:
+                            st.markdown(
+                                f'<div style="background:#0f172a; border-left:3px solid #38bdf8; border-radius:6px; padding:0.8rem 1rem;">'
+                                f'<span style="font-size:0.75rem; font-weight:600; color:#38bdf8; text-transform:uppercase; letter-spacing:0.05em;">Google Gemini Analysis</span>'
+                                f'<p style="font-size:0.92rem; line-height:1.5; color:#e2e8f0; margin:0.4rem 0 0 0;">{escape(current_exp)}</p>'
+                                f'</div>',
+                                unsafe_allow_html=True,
+                            )
+
+                with exp_col2:
+                    playbook = row.get("playbook", {})
+                    if playbook:
+                        with st.expander("🛡️ Incident Response Playbook & Firewall Rules", expanded=False):
+                            st.markdown("##### 1. Linux Kernel Firewall (`iptables`) Rule")
+                            st.code(playbook.get("iptables", ""), language="bash")
+
+                            st.markdown("##### 2. AWS Cloud Security Group Revocation")
+                            st.code(playbook.get("aws_cli", ""), language="bash")
+
+                            st.markdown("##### 3. Snort / Suricata IDS Signature")
+                            st.code(playbook.get("snort_rule", ""), language="c")
+
+                            st.markdown("##### 4. NIST SP 800-61 Incident Response Workflow")
+                            for step in playbook.get("steps", []):
+                                st.write(f"• **{step.get('phase')}:** {step.get('action')}")
+
+                            if permissions.get("can_dismiss", False):
+                                st.download_button(
+                                    label="💾 Download Remediation Script (.sh)",
+                                    data=playbook.get("remediation_script", ""),
+                                    file_name=f"remediate_{src_ip}.sh",
+                                    mime="text/x-sh",
+                                    key=f"dl_script_{idx}",
                                 )
 
-                    with exp_col2:
-                        playbook = row.get("playbook", {})
-                        if playbook:
-                            with st.expander("🛡️ Incident Response Playbook & Firewall Rules", expanded=False):
-                                st.markdown("##### 1. Linux Kernel Firewall (`iptables`) Rule")
-                                st.code(playbook.get("iptables", ""), language="bash")
+                if permissions.get("can_dismiss", False):
+                    verb = "Restore" if reviewing_dismissed else "Dismiss"
+                    if st.button(f"{verb} alert #{idx}", key=f"{verb}_{batch}_{idx}"):
+                        set_dismissed(batch, idx, not reviewing_dismissed)
+                        st.session_state.review_notice = f"Alert #{idx} moved to the {'active' if reviewing_dismissed else 'dismissed'} queue."
+                        st.rerun()
 
-                                st.markdown("##### 2. AWS Cloud Security Group Revocation")
-                                st.code(playbook.get("aws_cli", ""), language="bash")
-
-                                st.markdown("##### 3. Snort / Suricata IDS Signature")
-                                st.code(playbook.get("snort_rule", ""), language="c")
-
-                                st.markdown("##### 4. NIST SP 800-61 Incident Response Workflow")
-                                for step in playbook.get("steps", []):
-                                    st.write(f"• **{step.get('phase')}:** {step.get('action')}")
-
-                                if permissions.get("can_dismiss", False):
-                                    st.download_button(
-                                        label="💾 Download Remediation Script (.sh)",
-                                        data=playbook.get("remediation_script", ""),
-                                        file_name=f"remediate_{src_ip}.sh",
-                                        mime="text/x-sh",
-                                        key=f"dl_script_{idx}",
-                                    )
-
-                    if permissions.get("can_dismiss", False):
-                        if st.button(f"Dismiss Alert #{idx}", key=f"btn_dismiss_{idx}"):
-                            st.session_state.dismissed.add(idx)
-                            st.rerun()
-
-                    st.markdown("<hr style='border-color:#1e2433; margin:0.4rem 0 0.8rem 0;'>", unsafe_allow_html=True)
+                st.markdown("<hr style='border-color:#1e2433; margin:0.4rem 0 0.8rem 0;'>", unsafe_allow_html=True)
 
             # Export
             if permissions.get("can_export", False):
@@ -562,9 +519,9 @@ def main():
     # -----------------------------------------------------------------------
     # TAB: AWS Cloud Telemetry & SOAR
     # -----------------------------------------------------------------------
-    with tab_cloud:
-        st.markdown("### ☁️ AWS Cloud Security Operations & Telemetry Center")
-        st.caption("Native AWS VPC Flow Log Ingestion, Multi-Region Cloud Anomaly Detection, CIS AWS Benchmark Compliance, and Automated Boto3 Cloud SOAR Remediation.")
+    def cloud():
+        st.markdown("### Cloud operations simulator")
+        st.caption("Sample AWS environment · Practice containment and review the simulated receipt.")
 
         # Cloud Architecture KPIs
         c_kpi1, c_kpi2, c_kpi3, c_kpi4 = st.columns(4)
@@ -608,7 +565,7 @@ def main():
         with col_cloud_left:
             st.markdown("#### 📡 Cloud Threat Intelligence & Ingested Telemetry")
             st.markdown("""
-            HawkEye monitors real-time telemetry across AWS Infrastructure:
+            The sample environment illustrates two telemetry sources:
             - **AWS VPC Flow Logs (v2)**: Capturing inter-subnet traffic, dropped ingress packets, and suspicious outbound tunnels.
             - **AWS CloudTrail Management Events**: Monitoring IAM privilege escalations, unauthorized security group alterations, and sensitive S3 bucket policy mutations.
             """)
@@ -648,7 +605,7 @@ def main():
                     "Status": "INVESTIGATING",
                 },
             ]
-            st.dataframe(pd.DataFrame(cloud_incidents_data), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(cloud_incidents_data), width="stretch", hide_index=True)
 
             st.markdown("#### 🛡️ CIS AWS Foundations Benchmark Compliance")
             c1, c2 = st.columns(2)
@@ -663,7 +620,7 @@ def main():
 
         with col_cloud_right:
             st.markdown("#### ⚡ Interactive AWS Cloud SOAR Remediation")
-            st.caption("Execute automated cloud security containment via Python Boto3 SDK or simulated zero-trust isolation.")
+            st.caption("Choose a containment action and target to generate a dry-run receipt.")
 
             remediation_engine = AWSRemediationEngine()
 
@@ -677,13 +634,6 @@ def main():
                 ],
             )
 
-            exec_mode = st.radio(
-                "Execution Mode",
-                ["Simulation Mode (Dry Run - Zero Cloud Cost)", "Live AWS Boto3 Execution"],
-                index=0,
-                horizontal=True,
-            )
-            is_dry_run = "Dry Run" in exec_mode
 
             if "EC2" in action_type:
                 target_ec2 = st.text_input("Target EC2 Instance ID", value="i-0a87612f0b9e812d4")
@@ -697,31 +647,49 @@ def main():
                 target_nacl = st.text_input("VPC Network ACL ID", value="acl-09823412")
                 target_ip = st.text_input("Attacker IP Address to Block", value="185.220.101.5")
 
-            if permissions.get("can_execute_playbook", False):
-                if st.button("🚀 Execute Cloud Remediation Now", type="primary", use_container_width=True):
-                    with st.spinner("Dispatching AWS Cloud SOAR API Request..."):
-                        if "EC2" in action_type:
-                            receipt = remediation_engine.quarantine_ec2_instance(target_ec2, target_vpc, dry_run=is_dry_run)
-                        elif "IAM" in action_type:
-                            receipt = remediation_engine.revoke_iam_credentials(target_user, target_key, dry_run=is_dry_run)
-                        elif "S3" in action_type:
-                            receipt = remediation_engine.block_s3_public_access(target_bucket, dry_run=is_dry_run)
-                        else:
-                            receipt = remediation_engine.block_vpc_nacl_ip(target_nacl, target_ip, dry_run=is_dry_run)
+            if permissions["can_dismiss"]:
+                if st.button("Simulate containment", type="primary", width="stretch"):
+                    validation_error = None
+                    if "EC2" in action_type:
+                        targets = (target_ec2, target_vpc)
+                    elif "IAM" in action_type:
+                        targets = (target_user, target_key)
+                    elif "S3" in action_type:
+                        targets = (target_bucket,)
+                    else:
+                        targets = (target_nacl, target_ip)
+                        try:
+                            ip_address(target_ip)
+                        except ValueError:
+                            validation_error = "Enter a valid address to block."
+                    if not all(value.strip() for value in targets):
+                        validation_error = "Complete all target fields before running the simulation."
+                    if validation_error:
+                        st.error(validation_error)
+                    else:
+                        with st.spinner("Preparing simulation receipt..."):
+                            if "EC2" in action_type:
+                                receipt = remediation_engine.quarantine_ec2_instance(target_ec2, target_vpc, dry_run=True)
+                            elif "IAM" in action_type:
+                                receipt = remediation_engine.revoke_iam_credentials(target_user, target_key, dry_run=True)
+                            elif "S3" in action_type:
+                                receipt = remediation_engine.block_s3_public_access(target_bucket, dry_run=True)
+                            else:
+                                receipt = remediation_engine.block_vpc_nacl_ip(target_nacl, target_ip, dry_run=True)
 
-                    st.success(f"Execution Completed: {receipt.get('action')}")
-                    st.json(receipt)
+                        st.success(f"Simulation completed · {receipt.get('action')}")
+                        st.json(receipt)
             else:
                 st.warning("🔒 Admin role required to execute AWS Cloud Remediation.")
 
             st.markdown("---")
             st.markdown("#### 📦 AWS S3 Cryptographic Batch Archival")
-            st.caption("Archive current alert batch with SHA-256 batch hash and AWS KMS server-side encryption.")
-            if st.button("📤 Archive Incident Batch to S3 (KMS Encrypted)", use_container_width=True):
+            st.caption("Preview the archive destination and encryption metadata for the full batch.")
+            if permissions["can_export"] and batch and st.button("Simulate batch archive", width="stretch"):
                 s3_receipt = archive_alerts_to_s3(
-                    {"metadata": metadata, "alerts": filtered_df.to_dict(orient="records")},
+                    {"metadata": metadata, "alerts": alerts_df.to_dict(orient="records")},
                     bucket_name="hawkeye-soc-incident-archives",
-                    dry_run=is_dry_run,
+                    dry_run=True,
                 )
                 st.info(f"S3 URI: {s3_receipt.get('s3_uri')}")
                 st.json(s3_receipt)
@@ -729,54 +697,61 @@ def main():
     # -----------------------------------------------------------------------
     # TAB 3: Live Severity & Triage Simulator
     # -----------------------------------------------------------------------
-    with tab_live_severity:
+    def simulator():
         st.markdown("### ⚡ Live Network Log Triage & Severity Calculator")
         st.caption("Simulate an incoming live cloud packet or attack vector to dynamically compute its Severity Score (1-5), Likelihood vs. Impact breakdown, MITRE ATT&CK mapping, and automated SOAR remediation playbooks.")
 
-        sim_col1, sim_col2, sim_col3 = st.columns(3)
-        with sim_col1:
-            st.markdown("##### 🌐 Network Identifiers")
-            sim_src = st.text_input("Source IP (Attacker)", value="192.168.1.105")
-            sim_dst = st.text_input("Target IP (Cloud VPC)", value="10.0.0.15")
-            sim_proto = st.selectbox("Protocol", ["tcp", "udp", "icmp", "ospf"], index=0)
-            sim_service = st.selectbox(
-                "Target Service",
-                ["ssh", "telnet", "ftp", "http", "dns", "smtp", "private", "other"],
-                index=0,
-            )
-            sim_flag = st.selectbox(
-                "TCP Connection Flag",
-                ["S0 (SYN Flood / Probe)", "SF (Normal Established)", "REJ (Rejected)", "RSTO (Reset Out)", "RSTR (Reset Resp)"],
-                index=0,
-            )
-            flag_code = sim_flag.split(" ")[0]
+        with st.form("severity_inputs"):
+            sim_col1, sim_col2, sim_col3 = st.columns(3)
+            with sim_col1:
+                st.markdown("##### 🌐 Network Identifiers")
+                sim_src = st.text_input("Source IP (Attacker)", value="192.168.1.105")
+                sim_dst = st.text_input("Target IP (Cloud VPC)", value="10.0.0.15")
+                sim_proto = st.selectbox("Protocol", ["tcp", "udp", "icmp", "ospf"], index=0)
+                sim_service = st.selectbox(
+                    "Target Service",
+                    ["ssh", "telnet", "ftp", "http", "dns", "smtp", "private", "other"],
+                    index=0,
+                )
+                sim_flag = st.selectbox(
+                    "TCP Connection Flag",
+                    ["S0 (SYN Flood / Probe)", "SF (Normal Established)", "REJ (Rejected)", "RSTO (Reset Out)", "RSTR (Reset Resp)"],
+                    index=0,
+                )
+                flag_code = sim_flag.split(" ")[0]
 
-        with sim_col2:
-            st.markdown("##### 📦 Traffic Metrics & Telemetry")
-            sim_bytes_sent = st.number_input("Bytes Sent (Client → Server)", min_value=0, max_value=10000000, value=65000, step=1000)
-            sim_bytes_recv = st.number_input("Bytes Received (Server → Client)", min_value=0, max_value=10000000, value=120, step=10)
-            sim_failed_logins = st.number_input("Failed Login Attempts", min_value=0, max_value=50, value=3, step=1)
-            sim_root_shell = st.checkbox("Root Shell / SU Escalation Attempted", value=False)
+            with sim_col2:
+                st.markdown("##### 📦 Traffic Metrics & Telemetry")
+                sim_bytes_sent = st.number_input("Bytes Sent (Client → Server)", min_value=0, max_value=10000000, value=65000, step=1000)
+                sim_bytes_recv = st.number_input("Bytes Received (Server → Client)", min_value=0, max_value=10000000, value=120, step=10)
+                sim_failed_logins = st.number_input("Failed Login Attempts", min_value=0, max_value=50, value=3, step=1)
+                sim_root_shell = st.checkbox("Root Shell / SU Escalation Attempted", value=False)
 
-        with sim_col3:
-            st.markdown("##### 🧠 AI/ML Anomaly Parameters")
-            sim_anomaly_score = st.slider(
-                "Isolation Forest Anomaly Score",
-                min_value=-0.50,
-                max_value=0.20,
-                value=-0.38,
-                step=0.01,
-                help="More negative indicates extreme statistical outlier / anomaly. Positive indicates normal traffic.",
-            )
-            sim_label = st.selectbox(
-                "Heuristic Attack Label",
-                ["probe", "dos", "exploits", "backdoor", "fuzzers", "normal"],
-                index=0,
-            )
+            with sim_col3:
+                st.markdown("##### 🧠 AI/ML Anomaly Parameters")
+                sim_anomaly_score = st.slider(
+                    "Isolation Forest Anomaly Score",
+                    min_value=-0.50,
+                    max_value=0.20,
+                    value=-0.38,
+                    step=0.01,
+                    help="More negative indicates extreme statistical outlier / anomaly. Positive indicates normal traffic.",
+                )
+                sim_label = st.selectbox(
+                    "Heuristic Attack Label",
+                    ["probe", "dos", "exploits", "backdoor", "fuzzers", "normal"],
+                    index=0,
+                )
 
-        calc_btn = st.button("🔥 Compute Live Severity & Triage Incident", use_container_width=True, type="primary")
+            include_ai = st.checkbox("Include Gemini explanation", value=False)
+            calc_btn = st.form_submit_button("Compute severity", width="stretch", type="primary")
 
         if calc_btn:
+            try:
+                sim_src, sim_dst = str(ip_address(sim_src)), str(ip_address(sim_dst))
+            except ValueError:
+                st.error("Enter valid source and target IP addresses.")
+                return
             sim_row = pd.Series({
                 "src": sim_src,
                 "dst": sim_dst,
@@ -799,6 +774,7 @@ def main():
             })
 
             # 1. Compute dynamic severity
+            lik_val, imp_val = score_components(sim_row)
             live_sev = risk_score(sim_row)
             sim_row["severity"] = live_sev
 
@@ -810,12 +786,20 @@ def main():
 
             # 4. Generate AI Explanation
             with st.spinner("🤖 AI Analyst (Google Gemini) analyzing live packet telemetry..."):
-                explanation = explain_alert(sim_row)
+                explanation = explain_alert(sim_row) if include_ai else "Gemini analysis was not requested."
 
+            st.session_state.last_assessment = (
+                live_sev, lik_val, imp_val, mitre_cia, playbook, explanation, flag_code, sim_service, sim_src, sim_dst
+            )
+
+        if "last_assessment" in st.session_state:
+            (live_sev, lik_val, imp_val, mitre_cia, playbook, explanation,
+             flag_code, sim_service, sim_src, sim_dst) = st.session_state.last_assessment
             # Display Results
             st.markdown("---")
-            st.markdown("#### 🎯 Real-Time Incident Assessment Result")
+            st.markdown("#### Incident assessment")
 
+            st.caption(f"Last submitted flow · {sim_src} → {sim_dst}")
             k1, k2, k3, k4 = st.columns(4)
             sev_color = SEVERITY_COLORS.get(live_sev, "#ff4b4b")
             sev_label = SEVERITY_LABELS.get(live_sev, f"Sev-{live_sev}")
@@ -829,16 +813,6 @@ def main():
                     unsafe_allow_html=True,
                 )
             with k2:
-                if sim_anomaly_score <= -0.4:
-                    lik_val = 5.0
-                elif sim_anomaly_score <= -0.25:
-                    lik_val = 4.0
-                elif sim_anomaly_score <= -0.1:
-                    lik_val = 3.0
-                elif sim_anomaly_score <= 0:
-                    lik_val = 2.0
-                else:
-                    lik_val = 1.0
                 st.markdown(
                     f'<div class="metric-card">'
                     f'<p class="metric-value" style="color:#38bdf8;">{lik_val} / 5.0</p>'
@@ -847,21 +821,6 @@ def main():
                     unsafe_allow_html=True,
                 )
             with k3:
-                imp_val = 1.0
-                if sim_service in ["telnet", "ftp", "ftp_data", "ssh", "shell", "login"]:
-                    imp_val += 1.5
-                elif sim_service in ["http", "smtp", "dns"]:
-                    imp_val += 0.5
-                if (sim_bytes_sent + sim_bytes_recv) >= 50000:
-                    imp_val += 2.0
-                elif (sim_bytes_sent + sim_bytes_recv) >= 10000:
-                    imp_val += 1.0
-                if sim_failed_logins > 0:
-                    imp_val += min(sim_failed_logins * 0.3, 1.5)
-                if sim_root_shell:
-                    imp_val += 1.5
-                imp_val = min(imp_val, 5.0)
-
                 st.markdown(
                     f'<div class="metric-card">'
                     f'<p class="metric-value" style="color:#fb923c;">{imp_val:.1f} / 5.0</p>'
@@ -891,7 +850,7 @@ def main():
             st.markdown(
                 f'<div style="background:#131826; border-left:4px solid #38bdf8; border-radius:8px; padding:1rem 1.2rem; margin:1rem 0;">'
                 f'<span style="font-weight:600; color:#38bdf8;">🤖 AI Triage Explanation (Google Gemini):</span><br>'
-                f'<span style="color:#e2e8f0; font-size:0.95rem;">{explanation}</span>'
+                f'<span style="color:#e2e8f0; font-size:0.95rem;">{escape(explanation)}</span>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -902,7 +861,7 @@ def main():
                 st.markdown("##### 🎯 MITRE ATT&CK Matrix Alignment")
                 st.markdown(f"- **Tactic**: `{mitre_cia.get('mitre_tactic', 'Discovery')}` ({mitre_cia.get('mitre_tactic_id', 'TA0007')})")
                 st.markdown(f"- **Technique**: `{mitre_cia.get('mitre_technique_name', 'Network Service Discovery')}` ([{mitre_cia.get('mitre_technique_id', 'T1046')}]({mitre_cia.get('mitre_url', '#')}))")
-                st.markdown(f"- **Connection State**: Flag `{flag_code}` on destination port `{sim_service}`")
+                st.markdown(f"- **Connection State**: Flag `{flag_code}` for service `{sim_service}`")
 
             with col_soar:
                 st.markdown("##### 🛡️ Automated SOAR Incident Response Playbook")
@@ -914,15 +873,15 @@ def main():
     # -----------------------------------------------------------------------
     # TAB 3: Threat Intelligence Map (Bonus)
     # -----------------------------------------------------------------------
-    with tab_map:
+    def threat_map():
         st.markdown("### 🗺️ Global Cyber Attack Origin & Telemetry Map")
         st.caption("Visualizing geographical origin of anomalous traffic targeting HawkEye Cloud Datacenter.")
 
-        if "src_lat" in filtered_df.columns and "src_lon" in filtered_df.columns:
+        map_fields = ["src", "dst", "src_city", "src_country", "src_lat", "src_lon", "dst_lat",
+                      "dst_lon", "severity", "label", "mitre_technique_id", "threat_reputation_score"]
+        if set(map_fields).issubset(filtered_df.columns):
             # Prepare map data
-            map_data = filtered_df[
-                ["src", "dst", "src_city", "src_country", "src_lat", "src_lon", "dst_lat", "dst_lon", "severity", "label", "mitre_technique_id", "threat_reputation_score"]
-            ].dropna().copy()
+            map_data = filtered_df[map_fields].dropna().copy()
 
             if not map_data.empty and pdk is not None:
                 # Color based on severity
@@ -1005,7 +964,7 @@ def main():
                     .reset_index()
                     .rename(columns={"index": "Country", "count": "Attacks Detected"})
                 )
-                st.dataframe(top_countries, use_container_width=True)
+                st.dataframe(top_countries, width="stretch")
 
             with col_geo2:
                 st.markdown("#### 🛡️ Protected Cloud Infrastructure")
@@ -1016,18 +975,19 @@ def main():
                     "• Log Integrity: SHA-256 Batch Cryptographic Verification"
                 )
 
-    # -----------------------------------------------------------------------
-    # TAB 3: AI / ML Model Benchmark (Step 2)
-    # -----------------------------------------------------------------------
-    with tab_benchmark:
+        else:
+            st.info("This batch has no mapped incidents.")
+
+    def workbench():
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        render_ml_workbench(metadata, project_root)
+        from dashboard.ml_workbench import render_ml_workbench
+        render_ml_workbench(metadata, project_root, role)
 
     # -----------------------------------------------------------------------
     # TAB 4: Cryptographic Log Integrity
     # -----------------------------------------------------------------------
-    with tab_integrity:
-        st.markdown("### 🔐 Cryptographic Integrity & Anti-Tamper Verification")
+    def integrity():
+        st.markdown("### Batch integrity demonstration")
         st.caption("Demonstrates the Cryptography & Log Integrity unit from the Cyber Security syllabus.")
 
         batch_hash = metadata.get("batch_hash", "N/A")
@@ -1040,26 +1000,37 @@ def main():
 
         c1, c2, c3 = st.columns(3)
         with c1:
-            if st.button("✅ Verify Cryptographic Hash", use_container_width=True):
+            if st.button("Check demo state", width="stretch"):
                 if st.session_state.is_tampered:
                     st.session_state.integrity_status = "fail"
                 else:
                     st.session_state.integrity_status = "pass"
         with c2:
-            if st.button("💥 Simulate Attacker Tampering", use_container_width=True):
+            if st.button("💥 Simulate Attacker Tampering", width="stretch"):
                 st.session_state.is_tampered = True
                 st.session_state.integrity_status = "tampered"
         with c3:
-            if st.button("🔄 Reset Integrity State", use_container_width=True):
+            if st.button("🔄 Reset Integrity State", width="stretch"):
                 st.session_state.is_tampered = False
                 st.session_state.integrity_status = None
                 st.rerun()
 
         status = st.session_state.get("integrity_status")
         if status == "pass":
-            st.success("✅ **CRYPTOGRAPHIC INTEGRITY VERIFIED**: The log batch matches its canonical SHA-256 hash. Zero records have been modified or deleted.")
+            st.success("Simulation passed. The demo batch is in its original state.")
         elif status in ("fail", "tampered"):
-            st.error("❌ **TAMPER DETECTED — HASH MISMATCH**: A malicious entity altered log records in the batch! HawkEye has flagged this batch as compromised.")
+            st.error("Simulated tampering detected. Reset to restore the demo state.")
+
+
+    page = st.navigation([
+        st.Page(triage, title="Incident triage", icon="🚨", default=True),
+        st.Page(simulator, title="Severity simulator", icon="⚡", url_path="simulator"),
+        st.Page(cloud, title="Cloud operations", icon="☁️", url_path="cloud"),
+        st.Page(threat_map, title="Threat map", icon="🌐", url_path="map"),
+        st.Page(workbench, title="ML workbench", icon="📊", url_path="workbench"),
+        st.Page(integrity, title="Batch integrity", icon="🔐", url_path="integrity"),
+    ])
+    page.run()
 
 
 if __name__ == "__main__":

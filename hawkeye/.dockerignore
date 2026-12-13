@@ -1,0 +1,12 @@
+.env
+.env.*
+.streamlit/secrets.toml
+.review/
+__pycache__/
+.pytest_cache/
+reports/
+terraform/
+k8s/
+*.exe
+dashboard/web/node_modules/
+dashboard/web/dist/

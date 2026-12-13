@@ -4,7 +4,7 @@
 
 services:
   # ---------------------------------------------------------------------------
-  # Service 1: SOC Intelligence Dashboard (Streamlit Frontend)
+  # Service 1: SOC Intelligence Dashboard (React and FastAPI)
   # ---------------------------------------------------------------------------
   soc-dashboard:
     build:
@@ -19,6 +19,7 @@ services:
       - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
       - HAWKEYE_ENV=production
     volumes:
+      - review-state:/app/.review
       - ./alerts.json:/app/alerts.json:ro
       - ./data:/app/data:ro
     healthcheck:
@@ -64,3 +65,6 @@ services:
 networks:
   hawkeye-cloud-net:
     driver: bridge
+
+volumes:
+  review-state:

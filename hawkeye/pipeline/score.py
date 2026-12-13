@@ -23,26 +23,8 @@ HIGH_BYTES_THRESHOLD = 10000
 VERY_HIGH_BYTES_THRESHOLD = 50000
 
 
-def risk_score(row: pd.Series) -> int:
-    """
-    Compute a risk severity score (1-5) for a single log entry.
-
-    Combines:
-        - Likelihood: derived from the anomaly_score magnitude
-          (more negative = higher likelihood of being a true anomaly).
-        - Impact: heuristic based on service type, bytes transferred,
-          and connection characteristics.
-
-    Formula:
-        severity = clamp(round(likelihood * 0.6 + impact * 0.4), 1, 5)
-
-    Args:
-        row: A Series containing at least 'anomaly_score' and ideally
-             'bytes_sent', 'bytes_recv', 'service'/'service_original'.
-
-    Returns:
-        Integer severity from 1 (low) to 5 (critical).
-    """
+def score_components(row: pd.Series) -> tuple[float, float]:
+    """Return the likelihood and capped impact used in the severity calculation."""
     # --- Likelihood component (from anomaly score) ---
     anomaly_score = row.get("anomaly_score", 0)
 
@@ -99,6 +81,30 @@ def risk_score(row: pd.Series) -> int:
     # Cap impact at 5
     impact = min(impact, 5.0)
 
+    return likelihood, impact
+
+
+def risk_score(row: pd.Series) -> int:
+    """
+    Compute a risk severity score (1-5) for a single log entry.
+
+    Combines:
+        - Likelihood: derived from the anomaly_score magnitude
+          (more negative = higher likelihood of being a true anomaly).
+        - Impact: heuristic based on service type, bytes transferred,
+          and connection characteristics.
+
+    Formula:
+        severity = clamp(round(likelihood * 0.6 + impact * 0.4), 1, 5)
+
+    Args:
+        row: A Series containing at least 'anomaly_score' and ideally
+             'bytes_sent', 'bytes_recv', 'service'/'service_original'.
+
+    Returns:
+        Integer severity from 1 (low) to 5 (critical).
+    """
+    likelihood, impact = score_components(row)
     # --- Combine ---
     severity = round(likelihood * 0.6 + impact * 0.4)
     return int(np.clip(severity, 1, 5))

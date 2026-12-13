@@ -226,7 +226,7 @@ class TestScoring:
 # ---------------------------------------------------------------------------
 class TestExplanation:
 
-    def test_explain_mock(self):
+    def test_explain_mock(self, tmp_path, monkeypatch):
         """
         Mocks the Google Gemini API call; verifies the prompt template
         is filled correctly and the function returns a string explanation.
@@ -252,12 +252,9 @@ class TestExplanation:
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
             with patch("pipeline.explain.genai", mock_genai):
-                # Clear both in-memory and on-disk cache to force an API call
                 import pipeline.explain as explain_module
-                explain_module._explanation_cache = {}
-                cache_path = os.path.normpath(explain_module._CACHE_FILE)
-                if os.path.exists(cache_path):
-                    os.remove(cache_path)
+                monkeypatch.setattr(explain_module, "_explanation_cache", {})
+                monkeypatch.setattr(explain_module, "_CACHE_FILE", str(tmp_path / "cache.json"))
 
                 result = explain_alert(row)
 

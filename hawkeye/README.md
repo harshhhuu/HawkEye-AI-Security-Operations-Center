@@ -104,10 +104,3 @@ docker run --rm hawkeye:local python -m pytest -q -p no:cacheprovider
 | [Docker Compose](docker-compose.yml), [Kubernetes](k8s/), [Terraform](terraform/) | Infrastructure examples for separate review |
 
 Keep the console on loopback with non-sensitive data. The demo role selector does not authenticate users. The browser's cloud actions are simulations. Infrastructure examples require separate configuration and review before use.
-
-## Authors
-
-- Harsh Makwana (A018)
-- Achal Chhag (A012)
-
-MCA — SVKM's NMIMS MPSTME | Cloud Computing & Cyber Security | 2026–27

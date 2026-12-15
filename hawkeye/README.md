@@ -90,7 +90,7 @@ python -m dashboard.export_demo dashboard/web/dist-pages/demo
 python -c "from pathlib import Path; Path('dashboard/web/dist-pages/.nojekyll').touch()"
 ```
 
-Publish only `index.html`, `.nojekyll`, `assets/` and `demo/` from `dashboard/web/dist-pages/` to the deployment branch. Review the generated JSON before publishing. The [exporter](dashboard/export_demo.py) uses the bundled samples, baseline models and an empty temporary ledger. Changes on `main` require a new build and a separate push to `gh-pages`.
+Publish only `hawkeye.svg`, `index.html`, `.nojekyll`, `assets/` and `demo/` from `dashboard/web/dist-pages/` to the deployment branch. Review the generated JSON before publishing. The [exporter](dashboard/export_demo.py) uses the bundled samples, baseline models and an empty temporary ledger. Changes on `main` require a new build and a separate push to `gh-pages`.
 
 ## Verification
 

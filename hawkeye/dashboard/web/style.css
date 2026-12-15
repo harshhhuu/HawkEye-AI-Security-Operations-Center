@@ -1318,3 +1318,17 @@ input[type="file"] {
     overflow-wrap: anywhere;
   }
 }
+
+@media (max-width: 1030px) {
+  header .mobilebrand {
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 365px) {
+  header .mobilebrand {
+    font-size: 0;
+    gap: 0;
+  }
+}

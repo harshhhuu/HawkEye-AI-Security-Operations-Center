@@ -939,13 +939,12 @@ function App() {
       )}
       <aside className={menu ? "visible" : ""}>
         <div className="brand">
-          <svg width="37" height="35" viewBox="0 0 40 36">
-            <path
-              fill="#ffae62"
-              d="M0 3l18 5 8 9-7-2 4 9-9-7-6-2 6-1zM15 2l12 3 12 11-8-1-6 17 1-15z"
-            />
-            <path fill="#fff" d="M27 9l5 3-4 1z" />
-          </svg>
+          <img
+            src={import.meta.env.BASE_URL + "hawkeye.svg"}
+            width="40"
+            height="35"
+            alt=""
+          />
           HawkEye <em>AI</em>
         </div>
         <nav>
@@ -1003,7 +1002,15 @@ function App() {
           >
             <Menu />
           </button>
-          <span>HawkEye AI</span>
+          <span className="mobilebrand">
+            <img
+              src={import.meta.env.BASE_URL + "hawkeye.svg"}
+              width="29"
+              height="26"
+              alt=""
+            />{" "}
+            HawkEye AI
+          </span>
 
           <div className="status">
             <i />

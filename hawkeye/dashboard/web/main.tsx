@@ -34,7 +34,17 @@ import { feature } from "topojson-client";
 import world from "world-atlas/countries-110m.json";
 import "@fontsource-variable/inter";
 import "@fontsource/ibm-plex-mono/400.css";
+import Lenis from "lenis";
+import "lenis/dist/lenis.css";
 import "./style.css";
+
+new Lenis({
+  autoRaf: true,
+  lerp: 0.18,
+  wheelMultiplier: 1.05,
+  smoothWheel: true,
+  respectReducedMotion: true,
+});
 import { demo, pageUrl, api, download, useAction } from "./client";
 const Workbench = React.lazy(() => import("./Workbench"));
 
